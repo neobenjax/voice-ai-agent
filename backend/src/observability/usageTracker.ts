@@ -1,5 +1,5 @@
 import { AppConfig } from '../config';
-import { AppStore, UsageEventRecord } from '../db/store';
+import { AppStore, UsageEventQueryOptions, UsageEventRecord } from '../db/store';
 import { Logger } from './logger';
 
 export interface BudgetStatus {
@@ -222,6 +222,10 @@ export class UsageTracker {
       },
       hard_stop_enabled: this.config.budgetHardStop,
     };
+  }
+
+  getTraces(options: UsageEventQueryOptions = {}): UsageEventRecord[] {
+    return this.store.getUsageEvents(options);
   }
 
   getRecentTraces(limit = 50): UsageEventRecord[] {

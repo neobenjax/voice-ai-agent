@@ -56,6 +56,11 @@ export function createHitlRoutes(
     res.json({ rules: store.listHitlRules() });
   });
 
+  router.delete('/rules', (_req, res) => {
+    const deletedCount = store.clearAllHitlRules();
+    res.json({ deletedCount });
+  });
+
   router.delete('/rules/:toolName', (req, res) => {
     const deleted = store.deleteHitlRule(req.params.toolName);
     res.json({ deleted, toolName: req.params.toolName });
