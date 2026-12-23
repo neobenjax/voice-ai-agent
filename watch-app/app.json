@@ -1,0 +1,65 @@
+{
+  "configVersion": "v3",
+  "app": {
+    "appId": 1094821,
+    "appName": "AI Voice Assistant",
+    "appType": "app",
+    "version": {
+      "code": 1,
+      "name": "1.0.0"
+    },
+    "vender": "personal",
+    "description": "Personal Gemini AI Voice Assistant for Amazfit Balance with Google Workspace and HITL approvals",
+    "icon": "icon.png"
+  },
+  "permissions": [
+    "data:os.device.info",
+    "device:os.mic"
+  ],
+  "runtime": {
+    "apiVersion": {
+      "compatible": "3.0.0",
+      "target": "3.6.0",
+      "minVersion": "3.0.0"
+    }
+  },
+  "targets": {
+    "balance": {
+      "module": {
+        "page": {
+          "pages": [
+            "page/index",
+            "page/confirm"
+          ]
+        },
+        "app-side": {
+          "path": "app-side/index"
+        },
+        "setting": {
+          "path": "setting/index"
+        }
+      },
+      "platforms": [
+        {
+          "name": "balance-cn",
+          "deviceSource": 8519936
+        },
+        {
+          "name": "balance-global",
+          "deviceSource": 8519937
+        },
+        {
+          "name": "balance-variant",
+          "deviceSource": 8519939
+        }
+      ],
+      "designWidth": 480
+    }
+  },
+  "i18n": {
+    "en-US": {
+      "appName": "AI Assistant"
+    }
+  },
+  "defaultLanguage": "en-US"
+}

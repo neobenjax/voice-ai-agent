@@ -1,0 +1,8 @@
+{
+  "name": "amazfit-ai-voice-assistant",
+  "version": "1.0.0",
+  "description": "Zepp OS Mini Program for Amazfit Balance AI Voice Assistant (Gemini + Google Workspace + HITL)",
+  "dependencies": {
+    "@zeppos/zml": "^0.0.15"
+  }
+}
