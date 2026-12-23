@@ -213,3 +213,68 @@ export function wrapZeppOpusToOgg(input: Buffer, inputSampleRate = 16000, channe
 
   return Buffer.concat(pages);
 }
+
+/**
+ * Extracts raw Opus audio packets from a standard Ogg/Opus container and writes them
+ * in Zepp OS native `opus_demo` framing:
+ *   repeat { uint32_be packetLength; uint32_be finalRange(0); uint8 packet[packetLength]; }
+ *
+ * This produces the exact 16kHz mono `.opus` format that Zepp OS `@zos/media` PLAYER
+ * plays natively on Amazfit Balance without RTOS MP3 decoder crashes.
+ */
+export function extractOggToZeppOpus(oggBuf: Buffer): Buffer | null {
+  if (oggBuf.length < 27 || oggBuf.subarray(0, 4).toString('ascii') !== 'OggS') {
+    return null;
+  }
+
+  const packets: Buffer[] = [];
+  let pendingChunks: Buffer[] = [];
+  let offset = 0;
+
+  while (offset + 27 <= oggBuf.length) {
+    if (oggBuf.subarray(offset, offset + 4).toString('ascii') !== 'OggS') {
+      break;
+    }
+    const numSegments = oggBuf[offset + 26];
+    const tableStart = offset + 27;
+    const bodyStart = tableStart + numSegments;
+    if (bodyStart > oggBuf.length) break;
+
+    let bodyPos = bodyStart;
+    for (let i = 0; i < numSegments; i++) {
+      const segLen = oggBuf[tableStart + i];
+      if (bodyPos + segLen > oggBuf.length) {
+        return null;
+      }
+      if (segLen > 0) {
+        pendingChunks.push(oggBuf.subarray(bodyPos, bodyPos + segLen));
+      }
+      bodyPos += segLen;
+
+      // A segment < 255 bytes terminates the current Ogg packet
+      if (segLen < 255) {
+        const pkt = pendingChunks.length === 1 ? pendingChunks[0] : Buffer.concat(pendingChunks);
+        pendingChunks = [];
+        if (pkt.length > 0) {
+          const magic = pkt.length >= 8 ? pkt.subarray(0, 8).toString('ascii') : '';
+          if (magic !== 'OpusHead' && magic !== 'OpusTags') {
+            packets.push(pkt);
+          }
+        }
+      }
+    }
+    offset = bodyPos;
+  }
+
+  if (packets.length === 0) return null;
+
+  const framed: Buffer[] = [];
+  for (const pkt of packets) {
+    const hdr = Buffer.alloc(8);
+    hdr.writeUInt32BE(pkt.length, 0);
+    hdr.writeUInt32BE(0, 4);
+    framed.push(hdr, pkt);
+  }
+  return Buffer.concat(framed);
+}
+

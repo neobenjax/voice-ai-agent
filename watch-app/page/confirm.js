@@ -1,75 +1,46 @@
 import { createWidget, widget, prop } from '@zos/ui'
 import { replace } from '@zos/router'
-import { create, id } from '@zos/media'
-import { writeFileSync, rmSync } from '@zos/fs'
-import {
-  setPageBrightTime,
-  resetPageBrightTime,
-  pauseDropWristScreenOff,
-  resetDropWristScreenOff,
-} from '@zos/display'
+import { readFileSync, writeFileSync, statSync } from '@zos/fs'
 import { BasePage } from '@zeppos/zml/base-page'
+import { COLORS, BG_FILL, RING_TRACK, RING_ACTIVE } from '../utils/theme'
+import { arrayBufferToBase64, base64ToArrayBuffer, cleanDisplayText } from '../utils/codec'
+import { keepAwake, allowSleep } from '../utils/awake'
+import { startVoiceRecording, stopVoiceRecording } from '../utils/media'
 import {
-  CONFIRM_TITLE,
+  CONFIRM_BADGE,
   CONFIRM_SUMMARY,
-  BTN_CONFIRM,
+  BTN_APPROVE,
   BTN_ALWAYS,
   BTN_CANCEL,
+  BTN_STOP_MIC,
 } from './confirm.r.layout'
 
-const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-const B64_LOOKUP = (() => {
-  const map = new Uint8Array(128)
-  for (let i = 0; i < B64_CHARS.length; i++) {
-    map[B64_CHARS.charCodeAt(i)] = i
-  }
-  return map
-})()
+const MIC_DELAY_MS = 2500
+const VOICE_CONFIRM_SECONDS = 5
+const CONFIRM_FILE_NAME = 'hitl_voice.opus'
+const CONFIRM_FILE_PATH = `data://${CONFIRM_FILE_NAME}`
 
-function base64ToArrayBuffer(b64) {
-  const clean = String(b64 || '')
-  const len = clean.length
-  let pad = 0
-  if (len >= 2 && clean[len - 1] === '=') pad += 1
-  if (len >= 2 && clean[len - 2] === '=') pad += 1
-  const outLen = Math.floor((len * 3) / 4) - pad
-  const bytes = new Uint8Array(outLen)
-  let p = 0
-  for (let i = 0; i < len; i += 4) {
-    const a = B64_LOOKUP[clean.charCodeAt(i)]
-    const b = B64_LOOKUP[clean.charCodeAt(i + 1)]
-    const c = B64_LOOKUP[clean.charCodeAt(i + 2)]
-    const d = B64_LOOKUP[clean.charCodeAt(i + 3)]
-    const triple = (a << 18) | (b << 12) | (c << 6) | d
-    if (p < outLen) bytes[p++] = (triple >> 16) & 255
-    if (p < outLen) bytes[p++] = (triple >> 8) & 255
-    if (p < outLen) bytes[p++] = triple & 255
-  }
-  return bytes.buffer
-}
-
+/**
+ * Step 05 · HITL Authorization (Aether Watch AI).
+ * - Starts with neutral ring ("REVIEW ACTION") for 2.5s so the user can read first.
+ * - After 2.5s, activates glowing Blue Ring ("VOICE READY") & opens mic in-place on this screen.
+ * - Tapping APPROVE / ALWAYS APPROVE / CANCEL always takes immediate priority.
+ * - Tapping STOP MIC closes the mic without sending so the user can tap manually.
+ */
 Page(
   BasePage({
     state: {
       pendingAction: null,
       submitting: false,
-      titleWidget: null,
-      player: null,
-      handoffTimer: null,
-    },
-
-    keepAwake(durationMs = 60000) {
-      try {
-        setPageBrightTime({ brightTime: durationMs })
-        pauseDropWristScreenOff({ duration: durationMs })
-      } catch (e) {}
-    },
-
-    allowSleep() {
-      try {
-        resetDropWristScreenOff()
-        resetPageBrightTime()
-      } catch (e) {}
+      isRecording: false,
+      micStoppedByUser: false,
+      secondsLeft: VOICE_CONFIRM_SECONDS,
+      startMicTimer: null,
+      countdownTimer: null,
+      ringAnimHandle: null,
+      ringPulseBig: false,
+      ringAngle: 0,
+      widgets: {},
     },
 
     build() {
@@ -77,103 +48,260 @@ Page(
       const action = app && app.globalData ? app.globalData.pendingAction : null
       this.state.pendingAction = action
 
-      this.state.titleWidget = createWidget(widget.TEXT, CONFIRM_TITLE)
+      keepAwake(60000)
+
+      createWidget(widget.FILL_RECT, BG_FILL)
+      createWidget(widget.ARC, RING_TRACK)
+      // Start with calm neutral ring for the initial 2.5s reading window
+      this.state.widgets.ringActive = createWidget(widget.ARC, {
+        ...RING_ACTIVE,
+        color: COLORS.ringIdle,
+      })
+
+      this.state.widgets.badge = createWidget(widget.TEXT, CONFIRM_BADGE)
 
       createWidget(widget.TEXT, {
         ...CONFIRM_SUMMARY,
-        text: action ? action.summary : 'No pending action found.',
+        text: action ? cleanDisplayText(action.summary, 110) : 'No pending action found.',
       })
 
       createWidget(widget.BUTTON, {
-        ...BTN_CONFIRM,
-        click_func: () => this.submitDecision('confirm'),
+        ...BTN_APPROVE,
+        click_func: () => this.submitTapDecision('confirm'),
       })
 
       if (action && action.allowAlwaysApprove) {
         createWidget(widget.BUTTON, {
           ...BTN_ALWAYS,
-          click_func: () => this.submitDecision('always_approve'),
+          click_func: () => this.submitTapDecision('always_approve'),
         })
       }
 
       createWidget(widget.BUTTON, {
         ...BTN_CANCEL,
-        click_func: () => this.submitDecision('cancel'),
+        click_func: () => this.submitTapDecision('cancel'),
       })
 
-      // Play Gemini's spoken confirmation prompt, then automatically listen for Yes/No/Always
-      if (app && app.globalData && app.globalData.pendingPlayPath) {
-        const toPlay = app.globalData.pendingPlayPath
-        app.globalData.pendingPlayPath = ''
-        this.keepAwake(60000)
-        setTimeout(() => {
-          this.playConfirmationPrompt(toPlay)
-        }, 300)
+      this.state.widgets.stopMicBtn = createWidget(widget.BUTTON, {
+        ...BTN_STOP_MIC,
+        click_func: () => this.onStopMicTap(),
+      })
+
+      // Activate Blue Ring + hands-free mic after 2.5s so user can read the prompt first
+      if (action) {
+        this.state.startMicTimer = setTimeout(() => {
+          if (!this.state.submitting && !this.state.micStoppedByUser) {
+            this.startHandsFreeConfirmMic()
+          }
+        }, MIC_DELAY_MS)
       }
     },
 
-    playConfirmationPrompt(filePath) {
-      try {
-        const ply = create(id.PLAYER)
-        if (!ply || typeof ply.prepare !== 'function') return
-        this.state.player = ply
-        if (typeof ply.setVolume === 'function') {
-          try {
-            ply.setVolume(90)
-          } catch (e) {}
-        }
-        if (typeof ply.addEventListener === 'function' && ply.event) {
-          ply.addEventListener(ply.event.PREPARE, (ok) => {
-            if (ok) {
-              ply.start()
-            } else {
-              this.state.player = null
-            }
-          })
-          ply.addEventListener(ply.event.COMPLETE, () => {
-            // Do NOT call ply.stop() inside COMPLETE (prevents RTOS reboot)
-            this.state.player = null
-            try {
-              rmSync({ path: 'reply.mp3' })
-            } catch (e) {}
-            if (this.state.submitting || !this.state.pendingAction) return
-            if (this.state.titleWidget) {
-              this.state.titleWidget.setProperty(prop.TEXT, 'Opening mic...')
-            }
-            // Wait 800ms so RTOS finishes releasing PLAYER, then open hands-free 4s confirmation mic
-            this.state.handoffTimer = setTimeout(() => {
-              if (this.state.submitting || !this.state.pendingAction) return
-              this.state.submitting = true
-              const app = getApp()
-              if (app && app.globalData) {
-                app.globalData.voiceConfirmActionId = this.state.pendingAction.actionId
-                app.globalData.autoConfirmRecordSec = 4
-              }
-              replace({ url: 'page/index' })
-            }, 800)
-          })
-        }
-        ply.setSource(ply.source.FILE, { file: filePath })
-        ply.prepare()
-      } catch (e) {
-        console.log('Confirm audio play err:', e)
+    stopRingAnim() {
+      if (this.state.ringAnimHandle) {
+        clearInterval(this.state.ringAnimHandle)
+        this.state.ringAnimHandle = null
       }
     },
 
-    submitDecision(decision) {
-      if (this.state.submitting || !this.state.pendingAction) return
-      if (this.state.handoffTimer) {
-        clearTimeout(this.state.handoffTimer)
-        this.state.handoffTimer = null
+    setNeutralRing(label) {
+      this.stopRingAnim()
+      if (this.state.widgets.ringActive) {
+        this.state.widgets.ringActive.setProperty(prop.MORE, {
+          ...RING_ACTIVE,
+          start_angle: 0,
+          end_angle: 360,
+          line_width: 10,
+          color: COLORS.ringIdle,
+        })
       }
+      if (this.state.widgets.badge && label) {
+        this.state.widgets.badge.setProperty(prop.MORE, {
+          ...CONFIRM_BADGE,
+          color: COLORS.outline,
+          text: label,
+        })
+      }
+    },
+
+    startBluePulse() {
+      this.stopRingAnim()
+      this.state.ringPulseBig = false
+      if (this.state.widgets.ringActive) {
+        this.state.widgets.ringActive.setProperty(prop.MORE, {
+          ...RING_ACTIVE,
+          start_angle: 0,
+          end_angle: 360,
+          line_width: 12,
+          color: COLORS.ringListening,
+        })
+      }
+      this.state.ringAnimHandle = setInterval(() => {
+        this.state.ringPulseBig = !this.state.ringPulseBig
+        if (this.state.widgets.ringActive) {
+          this.state.widgets.ringActive.setProperty(prop.MORE, {
+            ...RING_ACTIVE,
+            start_angle: 0,
+            end_angle: 360,
+            line_width: this.state.ringPulseBig ? 14 : 9,
+            color: COLORS.ringListening,
+          })
+        }
+      }, 650)
+    },
+
+    startRedProcessingRing(label) {
+      this.stopRingAnim()
+      this.state.ringAngle = 0
+      if (this.state.widgets.badge) {
+        this.state.widgets.badge.setProperty(prop.MORE, {
+          ...CONFIRM_BADGE,
+          color: COLORS.ringProcessing,
+          text: label || 'PROCESSING...',
+        })
+      }
+      this.state.ringAnimHandle = setInterval(() => {
+        this.state.ringAngle = (this.state.ringAngle + 30) % 360
+        if (this.state.widgets.ringActive) {
+          this.state.widgets.ringActive.setProperty(prop.MORE, {
+            ...RING_ACTIVE,
+            start_angle: this.state.ringAngle,
+            end_angle: this.state.ringAngle + 120,
+            line_width: 12,
+            color: COLORS.ringProcessing,
+          })
+        }
+      }, 160)
+    },
+
+    stopVoiceCapture() {
+      if (this.state.startMicTimer) {
+        clearTimeout(this.state.startMicTimer)
+        this.state.startMicTimer = null
+      }
+      if (this.state.countdownTimer) {
+        clearInterval(this.state.countdownTimer)
+        this.state.countdownTimer = null
+      }
+      if (this.state.isRecording) {
+        stopVoiceRecording()
+      }
+      this.state.isRecording = false
+    },
+
+    onStopMicTap() {
+      if (this.state.submitting) return
+      // Toggle: if mic is currently stopped, reopen it with the Blue Ring!
+      if (this.state.micStoppedByUser) {
+        this.state.micStoppedByUser = false
+        if (this.state.widgets.stopMicBtn) {
+          this.state.widgets.stopMicBtn.setProperty(prop.MORE, {
+            ...BTN_STOP_MIC,
+            color: COLORS.onSurfaceVariant,
+            text: 'STOP MIC',
+          })
+        }
+        this.startHandsFreeConfirmMic()
+        return
+      }
+      // Otherwise stop/mute the mic so the user can tap an option manually
+      this.state.micStoppedByUser = true
+      this.stopVoiceCapture()
+      this.setNeutralRing('TAP AN OPTION')
+      if (this.state.widgets.stopMicBtn) {
+        this.state.widgets.stopMicBtn.setProperty(prop.MORE, {
+          ...BTN_STOP_MIC,
+          color: COLORS.primary,
+          text: 'OPEN MIC',
+        })
+      }
+    },
+
+    startHandsFreeConfirmMic() {
+      const res = startVoiceRecording(CONFIRM_FILE_NAME, CONFIRM_FILE_PATH)
+      if (!res.ok) {
+        console.log('Hands-free confirm mic err:', res.error)
+        this.setNeutralRing('TAP AN OPTION')
+        return
+      }
+      this.state.isRecording = true
+      this.state.secondsLeft = VOICE_CONFIRM_SECONDS
+
+      this.startBluePulse()
+      if (this.state.widgets.badge) {
+        this.state.widgets.badge.setProperty(prop.MORE, {
+          ...CONFIRM_BADGE,
+          color: COLORS.ringListening,
+          text: `VOICE READY (${this.state.secondsLeft}s)`,
+        })
+      }
+
+      this.state.countdownTimer = setInterval(() => {
+        if (this.state.submitting || this.state.micStoppedByUser) return
+        this.state.secondsLeft -= 1
+        if (this.state.secondsLeft > 0) {
+          if (this.state.widgets.badge) {
+            this.state.widgets.badge.setProperty(
+              prop.TEXT,
+              `VOICE READY (${this.state.secondsLeft}s)`
+            )
+          }
+        } else {
+          this.finishHandsFreeConfirmMic()
+        }
+      }, 1000)
+    },
+
+    finishHandsFreeConfirmMic() {
+      if (this.state.submitting || this.state.micStoppedByUser || !this.state.pendingAction) return
       this.state.submitting = true
-      this.keepAwake(60000)
-      if (this.state.titleWidget) {
-        this.state.titleWidget.setProperty(
-          prop.TEXT,
-          decision === 'cancel' ? 'Cancelling...' : 'Executing...'
-        )
-      }
+      this.stopVoiceCapture()
+      this.startRedProcessingRing('CHECKING VOICE...')
+
+      const app = getApp()
+      const gd = (app && app.globalData) || {}
+      const ttsEnabled = gd.audioAutoPlay !== false
+
+      setTimeout(() => {
+        try {
+          const st = statSync({ path: CONFIRM_FILE_NAME })
+          if (!st || !st.size) {
+            this.state.submitting = false
+            this.setNeutralRing('TAP AN OPTION')
+            return
+          }
+
+          const buf = readFileSync({ path: CONFIRM_FILE_NAME })
+          const audioBase64 = arrayBufferToBase64(buf)
+
+          this.request({
+            method: 'SEND_VOICE_TURN',
+            params: {
+              audioBase64,
+              fileName: CONFIRM_FILE_NAME,
+              sessionId: gd.sessionId || '',
+              pendingActionId: this.state.pendingAction.actionId,
+              ttsEnabled,
+              traceId: `vhitl_${Date.now()}`,
+            },
+          }).catch(() => {
+            this.state.submitting = false
+            this.setNeutralRing('FAILED — TAP OPTION')
+          })
+        } catch (e) {
+          this.state.submitting = false
+          this.setNeutralRing('TAP AN OPTION')
+        }
+      }, 250)
+    },
+
+    submitTapDecision(decision) {
+      if (this.state.submitting || !this.state.pendingAction) return
+      this.state.submitting = true
+      this.state.micStoppedByUser = true
+      this.stopVoiceCapture()
+      keepAwake(60000)
+      this.startRedProcessingRing(decision === 'cancel' ? 'CANCELLING...' : 'EXECUTING...')
 
       const app = getApp()
       const ttsEnabled = !(app && app.globalData && app.globalData.audioAutoPlay === false)
@@ -188,48 +316,64 @@ Page(
         },
       })
         .then((res) => {
-          if (app && app.globalData) {
-            if (res && res.sessionId) {
-              app.globalData.sessionId = res.sessionId
-            }
-            if (res && res.audioBase64 && ttsEnabled) {
-              try {
-                const mp3Buf = base64ToArrayBuffer(res.audioBase64)
-                writeFileSync({ path: 'reply.mp3', data: mp3Buf })
-                app.globalData.pendingPlayPath = 'data://reply.mp3'
-              } catch (e) {
-                console.log('Save confirm MP3 err:', e)
-              }
-            }
-            if (res && res.status === 'needs_confirmation' && res.pendingAction) {
-              app.globalData.pendingAction = res.pendingAction
-              app.globalData.lastReplyText = res.replyText || res.pendingAction.summary
-              replace({ url: 'page/confirm' })
-              return
-            }
-
-            app.globalData.pendingAction = null
-            if (res && res.replyText) {
-              app.globalData.lastReplyText = res.replyText
-            }
-          }
-          replace({ url: 'page/index' })
+          this.handleBackendResult(res, ttsEnabled)
         })
         .catch(() => {
           this.state.submitting = false
-          if (this.state.titleWidget) {
-            this.state.titleWidget.setProperty(prop.TEXT, 'Failed — retry')
-          }
+          this.setNeutralRing('FAILED — RETRY')
         })
     },
 
-    onDestroy() {
-      if (this.state.handoffTimer) {
-        clearTimeout(this.state.handoffTimer)
-        this.state.handoffTimer = null
+    onCall(req) {
+      if (!req || req.method !== 'ASSISTANT_REPLY') return
+      const app = getApp()
+      const ttsEnabled = !(app && app.globalData && app.globalData.audioAutoPlay === false)
+      this.handleBackendResult(req.params || {}, ttsEnabled)
+    },
+
+    handleBackendResult(res, ttsEnabled) {
+      const app = getApp()
+      if (app && app.globalData) {
+        if (res && res.sessionId) app.globalData.sessionId = res.sessionId
+        app.globalData.lastReplyText = cleanDisplayText((res && res.replyText) || 'Done.', 260)
+        app.globalData.lastStatus = (res && res.status) || 'completed'
+        app.globalData.lastTraceId = (res && res.traceId) || ''
+        app.globalData.pendingAction =
+          res && res.status === 'needs_confirmation' && res.pendingAction
+            ? res.pendingAction
+            : null
+        app.globalData.pendingPlayPath = ''
+
+        if (res && res.audioBase64 && ttsEnabled) {
+          try {
+            const mp3Buf = base64ToArrayBuffer(res.audioBase64)
+            writeFileSync({ path: 'reply.mp3', data: mp3Buf })
+            app.globalData.pendingPlayPath = 'data://reply.mp3'
+          } catch (e) {
+            console.log('Save confirm MP3 err:', e)
+          }
+        }
       }
-      this.state.player = null
-      this.allowSleep()
+
+      // If another confirmation is needed and muted, reload confirm; else speak on Step 04
+      if (
+        res &&
+        res.status === 'needs_confirmation' &&
+        res.pendingAction &&
+        !(app && app.globalData && app.globalData.pendingPlayPath)
+      ) {
+        replace({ url: 'page/confirm' })
+        return
+      }
+
+      replace({ url: 'page/playback' })
+    },
+
+    onDestroy() {
+      this.stopRingAnim()
+      this.stopVoiceCapture()
+      allowSleep()
+      this.state.widgets = {}
     },
   })
 )

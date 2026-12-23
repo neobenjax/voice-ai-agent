@@ -1,6 +1,6 @@
 {
   "name": "amazfit-ai-assistant-backend",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Gemini 3.5 AI Voice Assistant Backend for Amazfit Balance (Zepp OS) with Google Workspace OAuth 2.0, HITL approvals, and usage/cost traceability.",
   "main": "dist/index.js",
   "scripts": {
