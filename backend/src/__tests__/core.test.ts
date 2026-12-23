@@ -1,3 +1,5 @@
+import http from 'http';
+import express from 'express';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { AppStore } from '../db/store';
 import { Logger } from '../observability/logger';
@@ -5,6 +7,8 @@ import { UsageTracker } from '../observability/usageTracker';
 import { HitlEngine } from '../agent/hitlEngine';
 import { AppConfig } from '../config';
 import { wrapZeppOpusToOgg } from '../audio/zeppOpusToOgg';
+import { createDashboardRoute, createUsageRoutes } from '../routes/usageRoutes';
+import { createHitlRoutes } from '../routes/hitlRoutes';
 
 function makeTestConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
@@ -170,5 +174,123 @@ describe('Zepp OS opus_demo to Ogg/Opus wrapper', () => {
     expect(ogg!.subarray(0, 4).toString('ascii')).toBe('OggS');
     expect(ogg!.includes(Buffer.from('OpusHead'))).toBe(true);
     expect(ogg!.includes(Buffer.from('OpusTags'))).toBe(true);
+  });
+});
+
+describe('Dashboard Improvements — HITL Rule Revocation & Trace Filtering', () => {
+  let store: AppStore;
+  let tracker: UsageTracker;
+  let server: http.Server;
+  let baseUrl: string;
+
+  beforeEach(async () => {
+    store = new AppStore(':memory:');
+    const config = makeTestConfig();
+    const logger = new Logger(null, 'error');
+    tracker = new UsageTracker(store, config, logger);
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/hitl', createHitlRoutes(config, store, {} as any, {} as any, logger));
+    app.use('/api/usage', createUsageRoutes(tracker, store));
+    app.use('/dashboard', createDashboardRoute(tracker, store));
+
+    await new Promise<void>((resolve) => {
+      server = app.listen(0, '127.0.0.1', () => {
+        const addr = server.address();
+        if (addr && typeof addr === 'object') {
+          baseUrl = `http://127.0.0.1:${addr.port}`;
+        }
+        resolve();
+      });
+    });
+  });
+
+  afterEach(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    store.close();
+  });
+
+  it('revokes individual HITL Always-Approve rules and resets all rules via API', async () => {
+    store.setHitlRule('sheets_append_row', 'always_approve');
+    store.setHitlRule('calendar_create_event', 'always_approve');
+    store.setHitlRule('docs_create_draft', 'always_approve');
+
+    // Revoke single rule
+    const revokeRes = await fetch(`${baseUrl}/api/hitl/rules/sheets_append_row`, {
+      method: 'DELETE',
+    });
+    expect(revokeRes.status).toBe(200);
+    expect(await revokeRes.json()).toEqual({ deleted: true, toolName: 'sheets_append_row' });
+    expect(store.listHitlRules().map((r) => r.tool_name)).toEqual([
+      'calendar_create_event',
+      'docs_create_draft',
+    ]);
+
+    // Reset all remaining rules
+    const resetRes = await fetch(`${baseUrl}/api/hitl/rules`, { method: 'DELETE' });
+    expect(resetRes.status).toBe(200);
+    expect(await resetRes.json()).toEqual({ deletedCount: 2 });
+    expect(store.listHitlRules()).toHaveLength(0);
+  });
+
+  it('filters usage traces by ISO date range and limit', async () => {
+    const baseEvent = {
+      session_id: 's1',
+      event_type: 'gemini_chat' as const,
+      model_or_tool: 'gemini-3.5-flash-lite',
+      prompt_tokens: 100,
+      output_tokens: 50,
+      thinking_tokens: 0,
+      tts_chars: 0,
+      audio_bytes_in: 0,
+      audio_bytes_out: 0,
+      latency_ms: 120,
+      estimated_cost_usd: 0.0001,
+      status: 'ok' as const,
+      detail: null,
+    };
+
+    store.recordUsageEvent({ ...baseEvent, trace_id: 'day1-a', created_at: '2026-12-21T10:00:00.000Z' });
+    store.recordUsageEvent({ ...baseEvent, trace_id: 'day2-a', created_at: '2026-12-22T09:00:00.000Z' });
+    store.recordUsageEvent({ ...baseEvent, trace_id: 'day2-b', created_at: '2026-12-22T15:00:00.000Z' });
+    store.recordUsageEvent({ ...baseEvent, trace_id: 'day3-a', created_at: '2026-12-23T08:00:00.000Z' });
+
+    // Filter to day 2 only
+    const day2Res = await fetch(
+      `${baseUrl}/api/usage/traces?from=${encodeURIComponent('2026-12-22T00:00:00.000Z')}&to=${encodeURIComponent('2026-12-23T00:00:00.000Z')}&limit=all`
+    );
+    expect(day2Res.status).toBe(200);
+    const day2Body = (await day2Res.json()) as { traces: Array<{ trace_id: string }>; count: number };
+    expect(day2Body.count).toBe(2);
+    expect(day2Body.traces.map((t) => t.trace_id)).toEqual(['day2-b', 'day2-a']);
+
+    // Combine date range + limit=1
+    const limitedRes = await fetch(
+      `${baseUrl}/api/usage/traces?from=${encodeURIComponent('2026-12-22T00:00:00.000Z')}&to=${encodeURIComponent('2026-12-23T00:00:00.000Z')}&limit=1`
+    );
+    expect(limitedRes.status).toBe(200);
+    const limitedBody = (await limitedRes.json()) as { traces: Array<{ trace_id: string }>; count: number };
+    expect(limitedBody.count).toBe(1);
+    expect(limitedBody.traces[0].trace_id).toBe('day2-b');
+
+    // Invalid timestamp returns 400
+    const badRes = await fetch(`${baseUrl}/api/usage/traces?from=not-a-date`);
+    expect(badRes.status).toBe(400);
+  });
+
+  it('renders dashboard HTML with HITL rule controls and Today-default trace filters', async () => {
+    store.setHitlRule('sheets_append_row', 'always_approve');
+    const res = await fetch(`${baseUrl}/dashboard?token=test-token`);
+    expect(res.status).toBe(200);
+    const html = await res.text();
+
+    expect(html).toContain('id="reset-all-rules-btn"');
+    expect(html).toContain('revoke-rule-btn');
+    expect(html).toContain('data-tool="sheets_append_row"');
+    expect(html).toContain('id="trace-day-filter"');
+    expect(html).toContain('<option value="today" selected>Today</option>');
+    expect(html).toContain('id="trace-limit-filter"');
+    expect(html).toContain('id="trace-date-input"');
   });
 });

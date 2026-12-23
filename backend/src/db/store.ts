@@ -77,6 +77,12 @@ export interface UsageEventRecord {
   created_at?: string;
 }
 
+export interface UsageEventQueryOptions {
+  from?: string;
+  to?: string;
+  limit?: number;
+}
+
 export class AppStore {
   private db: SqliteDatabase;
 
@@ -267,6 +273,11 @@ export class AppStore {
     return res.changes > 0;
   }
 
+  clearAllHitlRules(): number {
+    const res = this.db.prepare('DELETE FROM hitl_rules').run();
+    return res.changes;
+  }
+
   createPendingAction(action: Omit<PendingActionRecord, 'created_at' | 'resolved_at'>): PendingActionRecord {
     const now = new Date().toISOString();
     this.db
@@ -375,9 +386,32 @@ export class AppStore {
     };
   }
 
+  getUsageEvents(options: UsageEventQueryOptions = {}): UsageEventRecord[] {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+
+    if (options.from) {
+      clauses.push('created_at >= ?');
+      params.push(options.from);
+    }
+    if (options.to) {
+      clauses.push('created_at < ?');
+      params.push(options.to);
+    }
+
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const hasLimit =
+      typeof options.limit === 'number' && Number.isFinite(options.limit) && options.limit > 0;
+    const limitSql = hasLimit ? 'LIMIT ?' : '';
+    if (hasLimit) {
+      params.push(Math.floor(options.limit!));
+    }
+
+    const sql = `SELECT * FROM usage_events ${whereSql} ORDER BY id DESC ${limitSql}`.trim();
+    return this.db.prepare(sql).all(...params) as unknown as UsageEventRecord[];
+  }
+
   getRecentUsageEvents(limit = 50): UsageEventRecord[] {
-    return this.db
-      .prepare('SELECT * FROM usage_events ORDER BY id DESC LIMIT ?')
-      .all(limit) as unknown as UsageEventRecord[];
+    return this.getUsageEvents({ limit });
   }
 }
