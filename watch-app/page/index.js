@@ -1,22 +1,26 @@
-import { createWidget, widget, prop, createKeyboard, deleteKeyboard, inputType } from '@zos/ui'
-import { push, replace } from '@zos/router'
-import { create, id, codec } from '@zos/media'
-import { readFileSync, writeFileSync, statSync, rmSync } from '@zos/fs'
-import { queryPermission, requestPermission } from '@zos/app'
-import {
-  setPageBrightTime,
-  resetPageBrightTime,
-  pauseDropWristScreenOff,
-  resetDropWristScreenOff,
-} from '@zos/display'
+import { createWidget, widget, prop } from '@zos/ui'
+import { replace } from '@zos/router'
+import { readFileSync, writeFileSync, statSync } from '@zos/fs'
 import { BasePage } from '@zeppos/zml/base-page'
+import { COLORS, BG_FILL, RING_TRACK, RING_ACTIVE } from '../utils/theme'
 import {
-  HEADER_STATUS,
-  TIMER_TEXT,
-  REPLY_TEXT,
-  MIC_BUTTON,
-  MUTE_BUTTON,
-  NEW_CHAT_BUTTON,
+  arrayBufferToBase64,
+  base64ToArrayBuffer,
+  cleanDisplayText,
+  formatTimerMMSS,
+} from '../utils/codec'
+import { keepAwake, allowSleep } from '../utils/awake'
+import {
+  ensureMicPermission,
+  startVoiceRecording,
+  stopVoiceRecording,
+} from '../utils/media'
+import {
+  TOP_BADGE,
+  CENTER_PROMPT,
+  HERO_MIC_BUTTON,
+  SUB_LABEL,
+  BOTTOM_PILL_BUTTON,
 } from './index.r.layout'
 
 const MAX_RECORD_SECONDS = 30
@@ -25,83 +29,22 @@ const RECORD_FILE_NAME = 'voice_cmd.opus'
 const RECORD_FILE_PATH = `data://${RECORD_FILE_NAME}`
 const REQUEST_TIMEOUT_MS = 35000
 
-const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-
-function arrayBufferToBase64(buffer) {
-  const bytes = new Uint8Array(buffer)
-  const len = bytes.length
-  // Build in 768-byte chunks (multiple of 3) to avoid tens of thousands of QuickJS string allocations
-  const chunks = []
-  const chunkSize = 768
-  for (let start = 0; start < len; start += chunkSize) {
-    const end = Math.min(start + chunkSize, len)
-    const parts = []
-    for (let i = start; i < end; i += 3) {
-      const a = bytes[i]
-      const b = i + 1 < len ? bytes[i + 1] : 0
-      const c = i + 2 < len ? bytes[i + 2] : 0
-      const triple = (a << 16) | (b << 8) | c
-      parts.push(
-        B64_CHARS[(triple >> 18) & 63],
-        B64_CHARS[(triple >> 12) & 63],
-        i + 1 < len ? B64_CHARS[(triple >> 6) & 63] : '=',
-        i + 2 < len ? B64_CHARS[triple & 63] : '='
-      )
-    }
-    chunks.push(parts.join(''))
-  }
-  return chunks.join('')
-}
-
-const B64_LOOKUP = (() => {
-  const map = new Uint8Array(128)
-  for (let i = 0; i < B64_CHARS.length; i++) {
-    map[B64_CHARS.charCodeAt(i)] = i
-  }
-  return map
-})()
-
-function base64ToArrayBuffer(b64) {
-  const clean = String(b64 || '')
-  const len = clean.length
-  let pad = 0
-  if (len >= 2 && clean[len - 1] === '=') pad += 1
-  if (len >= 2 && clean[len - 2] === '=') pad += 1
-  const outLen = Math.floor((len * 3) / 4) - pad
-  const bytes = new Uint8Array(outLen)
-  let p = 0
-  for (let i = 0; i < len; i += 4) {
-    const a = B64_LOOKUP[clean.charCodeAt(i)]
-    const b = B64_LOOKUP[clean.charCodeAt(i + 1)]
-    const c = B64_LOOKUP[clean.charCodeAt(i + 2)]
-    const d = B64_LOOKUP[clean.charCodeAt(i + 3)]
-    const triple = (a << 18) | (b << 12) | (c << 6) | d
-    if (p < outLen) bytes[p++] = (triple >> 16) & 255
-    if (p < outLen) bytes[p++] = (triple >> 8) & 255
-    if (p < outLen) bytes[p++] = triple & 255
-  }
-  return bytes.buffer
-}
-
+/**
+ * Steps 01 (Idle), 02 (Listening - Blue Ring), and 03 (Processing - Red Ring).
+ * RECORDER ONLY: Never creates id.PLAYER on this page so Zepp OS hardware audio codec stays conflict-free.
+ */
 Page(
   BasePage({
     state: {
-      isRecording: false,
-      isBusy: false,
-      isPlaying: false,
-      isTestPlayback: false,
-      usedPlayer: false,
+      mode: 'idle', // 'idle' | 'listening' | 'processing'
       recordSeconds: 0,
       timerHandle: null,
+      ringAnimHandle: null,
+      ringPulseBig: false,
+      ringAngle: 0,
       busyTimeoutHandle: null,
       audioAutoPlay: true,
-      autoListenAfterReply: false,
       sessionId: '',
-      recorder: null,
-      player: null,
-      lastAudioPath: '',
-      mediaError: '',
-      playerError: '',
       widgets: {},
     },
 
@@ -115,317 +58,248 @@ Page(
     },
 
     build() {
-      this.state.widgets.status = createWidget(widget.TEXT, HEADER_STATUS)
-      this.state.widgets.timer = createWidget(widget.TEXT, TIMER_TEXT)
-      this.state.widgets.reply = createWidget(widget.TEXT, REPLY_TEXT)
+      createWidget(widget.FILL_RECT, BG_FILL)
+      this.state.widgets.ringTrack = createWidget(widget.ARC, RING_TRACK)
+      this.state.widgets.ringActive = createWidget(widget.ARC, RING_ACTIVE)
+
+      this.state.widgets.topBadge = createWidget(widget.TEXT, TOP_BADGE)
+      this.state.widgets.centerPrompt = createWidget(widget.TEXT, CENTER_PROMPT)
 
       this.state.widgets.micBtn = createWidget(widget.BUTTON, {
-        ...MIC_BUTTON,
+        ...HERO_MIC_BUTTON,
         click_func: () => this.onMicTap(),
       })
 
-      this.state.widgets.muteBtn = createWidget(widget.BUTTON, {
-        ...MUTE_BUTTON,
-        text: this.state.audioAutoPlay ? 'AUDIO: ON' : 'MUTED',
-        click_func: () => this.toggleAudioAutoPlay(),
-      })
+      this.state.widgets.subLabel = createWidget(widget.TEXT, SUB_LABEL)
 
-      this.state.widgets.newChatBtn = createWidget(widget.BUTTON, {
-        ...NEW_CHAT_BUTTON,
-        click_func: () => this.startNewChat(),
+      this.state.widgets.bottomBtn = createWidget(widget.BUTTON, {
+        ...BOTTOM_PILL_BUTTON,
+        text: this.state.audioAutoPlay ? 'AUDIO: ON' : 'MUTED',
+        click_func: () => this.onBottomBtnTap(),
       })
 
       const app = getApp()
-      if (app && app.globalData && app.globalData.lastReplyText) {
-        this.setReply(app.globalData.lastReplyText)
-      }
-      if (app && app.globalData && app.globalData.pendingPlayPath) {
-        const toPlay = app.globalData.pendingPlayPath
-        app.globalData.pendingPlayPath = ''
-        this.state.lastAudioPath = toPlay
-        this.setStatus('Reply received')
-        setTimeout(() => {
-          this.playReplyAudio(toPlay)
-        }, 250)
-      } else if (app && app.globalData && app.globalData.autoConfirmRecordSec) {
-        const sec = app.globalData.autoConfirmRecordSec
-        app.globalData.autoConfirmRecordSec = 0
-        this.keepAwake(60000)
-        this.setStatus('Say Yes / No')
-        this.setTimerText('Opening mic...')
-        // 600ms cooldown after page/confirm teardown so RTOS audio codec is 100% free
-        setTimeout(() => {
-          this.startRecording(sec)
-        }, 600)
-      } else if (app && app.globalData && app.globalData.startListeningOnLoad) {
+      if (app && app.globalData && app.globalData.startListeningOnLoad) {
         app.globalData.startListeningOnLoad = false
-        this.keepAwake(60000)
+        keepAwake(60000)
+        // Safe 500ms cooldown after page/playback destroyed PLAYER
         setTimeout(() => {
           this.startRecording()
-        }, 600)
+        }, 500)
       }
-    },
-
-    keepAwake(durationMs = 60000) {
-      try {
-        setPageBrightTime({ brightTime: durationMs })
-      } catch (e) {}
-      try {
-        pauseDropWristScreenOff({ duration: durationMs })
-      } catch (e) {}
-    },
-
-    allowSleep() {
-      try {
-        resetDropWristScreenOff()
-      } catch (e) {}
-      try {
-        resetPageBrightTime()
-      } catch (e) {}
-    },
-
-    initMedia() {
-      try {
-        const permStatus = queryPermission({ permissions: ['device:os.mic'] })
-        if (permStatus && permStatus[0] === 0) {
-          requestPermission({
-            permissions: ['device:os.mic'],
-            callback: (res) => {
-              console.log('device:os.mic permission result:', res)
-              if (res && res[0] === 2) {
-                this.initRecorderInstance()
-              }
-            },
-          })
-          return
-        }
-      } catch (e) {
-        console.log('queryPermission err:', e)
-      }
-      this.initRecorderInstance()
-    },
-
-    initRecorderInstance() {
-      try {
-        const rec = create(id.RECORDER)
-        if (rec && typeof rec.start === 'function') {
-          this.state.recorder = rec
-          this.state.mediaError = ''
-          if (typeof rec.addEventListener === 'function' && rec.event) {
-            rec.addEventListener(rec.event.START, (res) => {
-              console.log('Recorder START event:', res)
-            })
-            rec.addEventListener(rec.event.STOP, () => {
-              console.log('Recorder STOP event')
-            })
-          }
-        } else {
-          const detail = rec ? JSON.stringify(rec) : 'null'
-          this.state.mediaError = `RECORDER unavailable: ${detail}`
-          console.log(this.state.mediaError)
-        }
-      } catch (e) {
-        this.state.mediaError = `RECORDER init err: ${String(e)}`
-        console.log(this.state.mediaError)
-      }
-    },
-
-    releaseRecorder() {
-      if (this.state.recorder) {
-        try {
-          if (typeof this.state.recorder.release === 'function') {
-            this.state.recorder.release()
-          }
-        } catch (e) {}
-        this.state.recorder = null
-      }
-    },
-
-    releasePlayer() {
-      this.state.isPlaying = false
-      if (this.state.player) {
-        try {
-          this.state.player.stop()
-        } catch (e) {}
-        this.state.player = null
-      }
-    },
-
-    ensurePlayer() {
-      // Free recorder hardware codec first so create(id.PLAYER) does not return null
-      this.releaseRecorder()
-      if (this.state.player) return this.state.player
-      try {
-        const ply = create(id.PLAYER)
-        if (ply && typeof ply.prepare === 'function') {
-          this.state.usedPlayer = true
-          this.state.player = ply
-          this.state.playerError = ''
-          if (typeof ply.setVolume === 'function') {
-            try {
-              ply.setVolume(90)
-            } catch (e) {}
-          }
-          if (typeof ply.addEventListener === 'function' && ply.event) {
-            ply.addEventListener(ply.event.PREPARE, (result) => {
-              console.log('Player PREPARE event:', result)
-              if (result) {
-                this.setTimerText('Playing audio...')
-                ply.start()
-              } else {
-                this.state.isPlaying = false
-                this.state.player = null
-                this.setStatus('Audio prepare failed')
-                this.setTimerText('PREPARE returned false')
-              }
-            })
-            ply.addEventListener(ply.event.COMPLETE, () => {
-              const wasTest = this.state.isTestPlayback
-              this.state.isTestPlayback = false
-              this.state.isPlaying = false
-              this.state.player = null
-              // Clean up temp reply.mp3 after playback finishes so storage stays tidy
-              try {
-                rmSync({ path: 'reply.mp3' })
-              } catch (e) {}
-              this.allowSleep()
-              this.setStatus('Ready for follow-up')
-              this.setTimerText('Tap Mic to follow up')
-              // Never create RECORDER on the same page that used PLAYER (causes RTOS reboot).
-              // Instead, replace() the page first so Zepp OS cleanly releases PLAYER before opening RECORDER.
-              if (!wasTest && this.state.autoListenAfterReply && !this.state.isRecording && !this.state.isBusy) {
-                setTimeout(() => {
-                  if (!this.state.isRecording && !this.state.isBusy && !this.state.isPlaying) {
-                    const app = getApp()
-                    if (app && app.globalData) {
-                      app.globalData.startListeningOnLoad = true
-                    }
-                    replace({ url: 'page/index' })
-                  }
-                }, 500)
-              }
-            })
-          }
-          return ply
-        } else {
-          let perms = ''
-          try {
-            perms = JSON.stringify(
-              queryPermission({
-                permissions: ['device:os.mic', 'device:os.speaker', 'device:os.player'],
-              })
-            )
-          } catch (pe) {}
-          this.state.playerError = `PLAYER:${String(ply)} id:${id.PLAYER} p:${perms}`
-          console.log(this.state.playerError)
-        }
-      } catch (e) {
-        this.state.playerError = `PLAYER err: ${String(e)}`
-        console.log(this.state.playerError)
-      }
-      return null
     },
 
     syncSettingsFromPhone() {
       this.request({ method: 'GET_SETTINGS' })
         .then((res) => {
           if (!res) return
-          this.state.audioAutoPlay = res.audioAutoPlay !== false
-          this.state.autoListenAfterReply = res.autoListenAfterReply === true
           const app = getApp()
-          if (app && app.globalData) {
-            app.globalData.autoListenAfterReply = this.state.autoListenAfterReply
+          const userMuted = Boolean(app && app.globalData && app.globalData.userMutedOverride)
+          if (!userMuted) {
+            this.state.audioAutoPlay = res.audioAutoPlay !== false
           }
-          this.updateMuteButton()
+          if (app && app.globalData) {
+            app.globalData.audioAutoPlay = this.state.audioAutoPlay
+            app.globalData.autoListenAfterReply = res.autoListenAfterReply === true
+          }
+          if (this.state.mode === 'idle') {
+            this.updateBottomButton()
+          }
         })
-        .catch(() => {
-          // Use local defaults if phone not yet reachable
+        .catch(() => {})
+    },
+
+    stopRingAnim() {
+      if (this.state.ringAnimHandle) {
+        clearInterval(this.state.ringAnimHandle)
+        this.state.ringAnimHandle = null
+      }
+    },
+
+    setRingState(mode) {
+      this.stopRingAnim()
+      const arc = this.state.widgets.ringActive
+      if (!arc) return
+
+      if (mode === 'idle') {
+        arc.setProperty(prop.MORE, {
+          ...RING_ACTIVE,
+          start_angle: 0,
+          end_angle: 360,
+          line_width: 10,
+          color: COLORS.ringIdle,
         })
-    },
+        return
+      }
 
-    setStatus(text) {
-      if (this.state.widgets.status) {
-        this.state.widgets.status.setProperty(prop.TEXT, text)
+      if (mode === 'listening') {
+        this.state.ringPulseBig = false
+        arc.setProperty(prop.MORE, {
+          ...RING_ACTIVE,
+          start_angle: 0,
+          end_angle: 360,
+          line_width: 12,
+          color: COLORS.ringListening,
+        })
+        this.state.ringAnimHandle = setInterval(() => {
+          this.state.ringPulseBig = !this.state.ringPulseBig
+          if (this.state.widgets.ringActive) {
+            this.state.widgets.ringActive.setProperty(prop.MORE, {
+              ...RING_ACTIVE,
+              start_angle: 0,
+              end_angle: 360,
+              line_width: this.state.ringPulseBig ? 15 : 9,
+              color: COLORS.ringListening,
+            })
+          }
+        }, 700)
+        return
+      }
+
+      if (mode === 'processing') {
+        this.state.ringAngle = 0
+        this.state.ringAnimHandle = setInterval(() => {
+          this.state.ringAngle = (this.state.ringAngle + 30) % 360
+          if (this.state.widgets.ringActive) {
+            this.state.widgets.ringActive.setProperty(prop.MORE, {
+              ...RING_ACTIVE,
+              start_angle: this.state.ringAngle,
+              end_angle: this.state.ringAngle + 120,
+              line_width: 12,
+              color: COLORS.ringProcessing,
+            })
+          }
+        }, 160)
       }
     },
 
-    setTimerText(text) {
-      if (this.state.widgets.timer) {
-        this.state.widgets.timer.setProperty(prop.TEXT, text)
-      }
-    },
+    applyUiMode(mode, subText, promptText) {
+      this.state.mode = mode
+      this.setRingState(mode)
 
-    setReply(text) {
-      const app = getApp()
-      if (app && app.globalData) {
-        app.globalData.lastReplyText = text
-      }
-      if (this.state.widgets.reply) {
-        this.state.widgets.reply.setProperty(prop.TEXT, String(text || '').slice(0, 260))
-      }
-    },
-
-    updateMicButton() {
-      if (!this.state.widgets.micBtn) return
-      if (this.state.isRecording) {
+      if (mode === 'idle') {
+        this.state.widgets.topBadge.setProperty(prop.MORE, {
+          ...TOP_BADGE,
+          color: COLORS.outline,
+          text: 'AETHER AI',
+        })
+        this.state.widgets.centerPrompt.setProperty(
+          prop.TEXT,
+          promptText || 'Voice Assistant'
+        )
         this.state.widgets.micBtn.setProperty(prop.MORE, {
-          ...MIC_BUTTON,
-          normal_color: 0xdc2626,
-          press_color: 0xb91c1c,
+          ...HERO_MIC_BUTTON,
+          normal_color: COLORS.primaryContainer,
+          press_color: COLORS.primaryPress,
+          text: 'TALK',
+        })
+        this.state.widgets.subLabel.setProperty(prop.MORE, {
+          ...SUB_LABEL,
+          color: COLORS.onBackground,
+          text: subText || 'TAP TO SPEAK',
+        })
+        this.updateBottomButton()
+        return
+      }
+
+      if (mode === 'listening') {
+        this.state.widgets.topBadge.setProperty(prop.MORE, {
+          ...TOP_BADGE,
+          color: COLORS.ringListening,
+          text: 'LISTENING',
+        })
+        this.state.widgets.centerPrompt.setProperty(
+          prop.TEXT,
+          promptText || 'Speak your command...'
+        )
+        this.state.widgets.micBtn.setProperty(prop.MORE, {
+          ...HERO_MIC_BUTTON,
+          normal_color: COLORS.ringListening,
+          press_color: COLORS.primaryContainer,
           text: 'STOP',
         })
-      } else {
+        this.state.widgets.subLabel.setProperty(prop.MORE, {
+          ...SUB_LABEL,
+          color: COLORS.onBackground,
+          text: subText || '00:00',
+        })
+        this.state.widgets.bottomBtn.setProperty(prop.MORE, {
+          ...BOTTOM_PILL_BUTTON,
+          text: 'CANCEL',
+          color: COLORS.error,
+        })
+        return
+      }
+
+      if (mode === 'processing') {
+        this.state.widgets.topBadge.setProperty(prop.MORE, {
+          ...TOP_BADGE,
+          color: COLORS.ringProcessing,
+          text: 'PROCESSING',
+        })
+        this.state.widgets.centerPrompt.setProperty(
+          prop.TEXT,
+          promptText || 'Checking request...'
+        )
         this.state.widgets.micBtn.setProperty(prop.MORE, {
-          ...MIC_BUTTON,
-          text: this.state.isBusy ? 'WAIT...' : 'TALK',
+          ...HERO_MIC_BUTTON,
+          normal_color: COLORS.surfaceContainer,
+          press_color: COLORS.surfaceContainer,
+          color: COLORS.ringProcessing,
+          text: 'WAIT',
+        })
+        this.state.widgets.subLabel.setProperty(prop.MORE, {
+          ...SUB_LABEL,
+          color: COLORS.outline,
+          text: subText || 'AGENT BUSY',
+        })
+        this.state.widgets.bottomBtn.setProperty(prop.MORE, {
+          ...BOTTOM_PILL_BUTTON,
+          text: 'RESET',
+          color: COLORS.onSurfaceVariant,
         })
       }
     },
 
-    updateMuteButton() {
+    updateBottomButton() {
       const app = getApp()
       if (app && app.globalData) {
         app.globalData.audioAutoPlay = this.state.audioAutoPlay
       }
-      if (this.state.widgets.muteBtn) {
-        this.state.widgets.muteBtn.setProperty(
-          prop.TEXT,
-          this.state.audioAutoPlay ? 'AUDIO: ON' : 'MUTED'
-        )
+      if (this.state.widgets.bottomBtn) {
+        this.state.widgets.bottomBtn.setProperty(prop.MORE, {
+          ...BOTTOM_PILL_BUTTON,
+          color: this.state.audioAutoPlay ? COLORS.primary : COLORS.outline,
+          text: this.state.audioAutoPlay ? 'AUDIO: ON' : 'MUTED',
+        })
       }
     },
 
-    toggleAudioAutoPlay() {
-      this.state.audioAutoPlay = !this.state.audioAutoPlay
-      if (!this.state.audioAutoPlay) {
-        this.state.isTestPlayback = false
-        this.releasePlayer()
-        this.setTimerText('Audio muted')
-      } else {
-        this.setTimerText('Audio replies ON')
-      }
-      this.updateMuteButton()
-    },
-
-    testWatchSpeaker() {
-      // Plays last received TTS reply (or last recorded voice clip) without triggering auto-listen
-      let candidate = this.state.lastAudioPath
-      if (!candidate) {
-        try {
-          if (statSync({ path: 'reply.mp3' })) {
-            candidate = 'data://reply.mp3'
-          } else if (statSync({ path: RECORD_FILE_NAME })) {
-            candidate = RECORD_FILE_PATH
-          }
-        } catch (e) {}
-      }
-      if (!candidate) {
-        this.setTimerText('Audio ON (no clip yet)')
+    onBottomBtnTap() {
+      if (this.state.mode === 'idle') {
+        this.state.audioAutoPlay = !this.state.audioAutoPlay
+        const app = getApp()
+        if (app && app.globalData) {
+          app.globalData.userMutedOverride = !this.state.audioAutoPlay
+        }
+        this.updateBottomButton()
         return
       }
-      this.state.isTestPlayback = true
-      this.setTimerText(`Play: ${candidate.slice(-16)}`)
-      this.playReplyAudio(candidate)
+      // Cancel listening or reset stuck processing cleanly
+      this.resetToIdle('Cancelled')
+    },
+
+    resetToIdle(subText) {
+      if (this.state.timerHandle) {
+        clearInterval(this.state.timerHandle)
+        this.state.timerHandle = null
+      }
+      this.clearBusyTimeout()
+      if (this.state.mode === 'listening') {
+        stopVoiceRecording()
+      }
+      allowSleep()
+      this.applyUiMode('idle', subText || 'TAP TO SPEAK', 'Voice Assistant')
     },
 
     clearBusyTimeout() {
@@ -438,184 +312,53 @@ Page(
     startBusyTimeout() {
       this.clearBusyTimeout()
       this.state.busyTimeoutHandle = setTimeout(() => {
-        if (!this.state.isBusy) return
-        this.state.isBusy = false
-        this.updateMicButton()
-        this.setStatus('Timed out')
-        this.setTimerText('Tap TALK to retry')
+        if (this.state.mode !== 'processing') return
+        allowSleep()
+        this.applyUiMode('idle', 'TIMED OUT — RETRY', 'No reply from server')
       }, REQUEST_TIMEOUT_MS)
     },
 
-    startNewChat() {
-      if (this.state.timerHandle) {
-        clearInterval(this.state.timerHandle)
-        this.state.timerHandle = null
-      }
-      this.clearBusyTimeout()
-      if (this.state.isRecording && this.state.recorder) {
-        try {
-          this.state.recorder.stop()
-        } catch (e) {}
-      }
-      this.state.isRecording = false
-      this.state.isBusy = false
-      this.state.sessionId = ''
-      const app = getApp()
-      if (app && app.globalData) {
-        app.globalData.sessionId = ''
-        app.globalData.lastReplyText = ''
-      }
-      this.updateMicButton()
-      this.setStatus('New conversation')
-      this.setTimerText('Tap Mic (max 60s)')
-      this.setReply('Ask anything or give a Google Workspace command.')
-    },
-
     onMicTap() {
-      if (this.state.isBusy) return
-      if (this.state.isRecording) {
+      if (this.state.mode === 'processing') return
+      if (this.state.mode === 'listening') {
         this.stopRecordingAndSend()
-        return
-      }
-      // If this page already used PLAYER, replace() the page first so Zepp OS destroys the
-      // native PLAYER handle before creating RECORDER (prevents Amazfit Balance RTOS reboot).
-      if (this.state.usedPlayer) {
-        const app = getApp()
-        if (app && app.globalData) {
-          app.globalData.startListeningOnLoad = true
-        }
-        replace({ url: 'page/index' })
-        return
-      }
-      // Prefer Zepp OS 4.0 native Voice Input Keyboard (fast, no partner mic whitelist required)
-      const hasVoiceKb =
-        typeof createKeyboard === 'function' &&
-        inputType &&
-        (inputType.VOICE !== undefined || inputType.CHAR !== undefined)
-      if (hasVoiceKb) {
-        this.openVoiceKeyboard()
-        return
-      }
-      console.log('createKeyboard unavailable:', typeof createKeyboard, inputType)
-      this.startRecording()
-    },
-
-    openVoiceKeyboard() {
-      if (this.state.player) {
-        try {
-          this.state.player.stop()
-        } catch (e) {}
-      }
-      this.setStatus('Listening...')
-      this.setTimerText('Speak your command')
-      try {
-        const mode = inputType.VOICE !== undefined ? inputType.VOICE : inputType.CHAR
-        createKeyboard({
-          inputType: mode,
-          onComplete: (_kb, result) => {
-            try {
-              deleteKeyboard()
-            } catch (e) {}
-            const spokenText = result && result.data ? String(result.data).trim() : ''
-            if (!spokenText) {
-              this.setStatus('Ready to listen')
-              this.setTimerText('Tap Mic to speak')
-              return
-            }
-            this.sendTextTurn(spokenText)
-          },
-          onCancel: () => {
-            try {
-              deleteKeyboard()
-            } catch (e) {}
-            this.setStatus('Cancelled')
-            this.setTimerText('Tap Mic to speak')
-          },
-        })
-      } catch (e) {
-        this.setStatus('Voice input error')
-        this.setReply(`Voice keyboard err: ${String(e)}`)
+      } else {
+        this.startRecording()
       }
     },
 
-    sendTextTurn(spokenText) {
-      this.state.isBusy = true
-      this.updateMicButton()
-      this.setStatus('Thinking...')
-      this.setTimerText('Asking Gemini...')
-      this.setReply(`"${spokenText}"`)
-
-      this.request({
-        method: 'SEND_TEXT_TURN',
-        params: {
-          text: spokenText,
-          sessionId: this.state.sessionId,
-          ttsEnabled: this.state.audioAutoPlay,
-          traceId: `w_${Date.now()}`,
-        },
-      }).catch((err) => {
-        this.state.isBusy = false
-        this.updateMicButton()
-        this.setStatus('Phone unreachable')
-        this.setReply(`Side service error: ${String(err)}`)
-      })
-    },
-
-    startRecording(autoStopSeconds) {
-      const limitSec = autoStopSeconds || MAX_RECORD_SECONDS
-      if (!this.state.recorder) {
-        // Retry lazy initialization in case onInit ran before media subsystem was ready
-        this.initMedia()
-      }
-      if (!this.state.recorder) {
-        const recMsg = this.state.mediaError || 'create(id.RECORDER) unavailable'
-        const plyMsg = this.state.playerError ? ` | ${this.state.playerError}` : ' | PLAYER: OK'
-        this.setStatus('Mic unavailable')
-        this.setTimerText('Check RECORDER permission')
-        this.setReply(`${recMsg}${plyMsg}`)
+    startRecording() {
+      if (!ensureMicPermission(() => this.startRecording())) {
         return
       }
-      let step = 'stop_player'
-      try {
-        this.keepAwake(60000)
-        this.releasePlayer()
-        step = 'clean_old_file'
-        try {
-          rmSync({ path: RECORD_FILE_NAME })
-        } catch (e) {}
-        step = 'setFormat'
-        if (typeof this.state.recorder.setFormat === 'function') {
-          this.state.recorder.setFormat(codec.OPUS, { target_file: RECORD_FILE_PATH })
-        }
-        step = 'recorder.start'
-        this.state.recorder.start()
-        this.state.isRecording = true
-        this.state.recordSeconds = 0
-        this.setStatus(autoStopSeconds ? 'Say Yes / No...' : 'Listening...')
-        this.setTimerText(
-          autoStopSeconds ? `Auto-send in ${limitSec}s` : `0s / ${limitSec}s`
+
+      keepAwake(60000)
+      const res = startVoiceRecording(RECORD_FILE_NAME, RECORD_FILE_PATH)
+      if (!res.ok) {
+        allowSleep()
+        this.applyUiMode(
+          'idle',
+          'MIC UNAVAILABLE',
+          cleanDisplayText(res.error || 'Check mic permission', 80)
         )
-        step = 'updateMicButton'
-        this.updateMicButton()
-
-        step = 'setInterval'
-        this.state.timerHandle = setInterval(() => {
-          this.state.recordSeconds += 1
-          const remaining = Math.max(0, limitSec - this.state.recordSeconds)
-          this.setTimerText(
-            autoStopSeconds ? `Auto-send in ${remaining}s` : `${this.state.recordSeconds}s / ${limitSec}s`
-          )
-          if (this.state.recordSeconds >= limitSec) {
-            this.stopRecordingAndSend()
-          }
-        }, 1000)
-      } catch (e) {
-        this.setStatus('Mic start failed')
-        this.setReply(`Err @ ${step}: ${String(e)}`)
-        console.log(`Mic start failed at ${step}:`, e)
-        this.state.isRecording = false
-        this.updateMicButton()
+        return
       }
+
+      this.state.recordSeconds = 0
+      this.applyUiMode('listening', '00:00', 'Speak your command...')
+
+      this.state.timerHandle = setInterval(() => {
+        this.state.recordSeconds += 1
+        if (this.state.widgets.subLabel) {
+          this.state.widgets.subLabel.setProperty(
+            prop.TEXT,
+            formatTimerMMSS(this.state.recordSeconds)
+          )
+        }
+        if (this.state.recordSeconds >= MAX_RECORD_SECONDS) {
+          this.stopRecordingAndSend()
+        }
+      }, 1000)
     },
 
     stopRecordingAndSend() {
@@ -623,67 +366,40 @@ Page(
         clearInterval(this.state.timerHandle)
         this.state.timerHandle = null
       }
-      this.state.isRecording = false
-      this.state.isBusy = true
-      this.updateMicButton()
-      this.keepAwake(60000)
+
+      stopVoiceRecording()
+
+      keepAwake(60000)
       this.startBusyTimeout()
+      this.applyUiMode('processing', 'AGENT BUSY', 'Preparing audio...')
 
-      try {
-        this.state.recorder.stop()
-      } catch (e) {
-        console.log('Stop recorder error:', e)
-      }
-      this.releaseRecorder()
-
-      this.setStatus('Preparing audio...')
-      this.setTimerText('Reading voice file...')
-
-      // Allow recorder 250ms to flush data://voice_cmd.opus to disk
+      // Allow recorder 250ms to flush voice_cmd.opus to /data
       setTimeout(() => {
+        if (this.state.mode !== 'processing') return
         try {
           const st = statSync({ path: RECORD_FILE_NAME })
           if (!st || !st.size) {
-            this.clearBusyTimeout()
-            this.state.isBusy = false
-            this.updateMicButton()
-            this.setStatus('Empty recording')
-            this.setTimerText('Tap TALK & speak louder')
+            this.resetToIdle('EMPTY RECORDING')
             return
           }
           if (st.size > MAX_UPLOAD_BYTES) {
-            this.clearBusyTimeout()
-            this.state.isBusy = false
-            this.updateMicButton()
-            this.setStatus('Recording too long')
-            this.setTimerText(`${Math.round(st.size / 1024)}KB (max 128KB)`)
+            this.resetToIdle(`TOO LONG (${Math.round(st.size / 1024)}KB)`)
             return
           }
 
           const buf = readFileSync({ path: RECORD_FILE_NAME })
           if (!buf || !buf.byteLength) {
-            this.clearBusyTimeout()
-            this.state.isBusy = false
-            this.updateMicButton()
-            this.setStatus('Empty recording')
-            this.setTimerText('Tap TALK & speak louder')
+            this.resetToIdle('EMPTY RECORDING')
             return
           }
 
           const kb = (buf.byteLength / 1024).toFixed(1)
-          this.setStatus('Sending to phone...')
-          this.setTimerText(`Uploading ${kb} KB...`)
+          if (this.state.widgets.centerPrompt) {
+            this.state.widgets.centerPrompt.setProperty(prop.TEXT, `Checking request... (${kb}KB)`)
+          }
 
           const audioBase64 = arrayBufferToBase64(buf)
           const traceId = `w_${Date.now()}`
-          const app = getApp()
-          const pendingActionId =
-            app && app.globalData && app.globalData.voiceConfirmActionId
-              ? app.globalData.voiceConfirmActionId
-              : ''
-          if (app && app.globalData) {
-            app.globalData.voiceConfirmActionId = ''
-          }
 
           try {
             this.request({
@@ -692,146 +408,89 @@ Page(
                 audioBase64,
                 fileName: RECORD_FILE_NAME,
                 sessionId: this.state.sessionId,
-                pendingActionId,
                 ttsEnabled: this.state.audioAutoPlay,
                 traceId,
               },
             }).catch((err) => {
               this.clearBusyTimeout()
-              this.state.isBusy = false
-              this.updateMicButton()
-              this.setStatus('Send failed')
-              this.setTimerText('Phone unreachable')
-              this.setReply(`Upload err: ${String(err)}`)
+              allowSleep()
+              this.applyUiMode('idle', 'PHONE UNREACHABLE', cleanDisplayText(String(err), 70))
             })
           } catch (bleErr) {
             this.clearBusyTimeout()
-            this.state.isBusy = false
-            this.updateMicButton()
-            this.setStatus('BLE disconnected')
-            this.setTimerText('Open Zepp app & retry')
-            this.setReply(`BLE err: ${String(bleErr)}`)
+            allowSleep()
+            this.applyUiMode('idle', 'OPEN ZEPP APP', 'BLE disconnected — retry')
           }
-        } catch (e) {
+        } catch (fsErr) {
           this.clearBusyTimeout()
-          this.state.isBusy = false
-          this.updateMicButton()
-          this.setStatus('Read audio failed')
-          this.setReply(`FS err: ${String(e)}`)
+          allowSleep()
+          this.applyUiMode('idle', 'READ FAILED', cleanDisplayText(String(fsErr), 70))
         }
       }, 250)
     },
 
-    playReplyAudio(filePath) {
-      if (this.state.isPlaying) return
-      const ply = this.ensurePlayer()
-      if (!ply) {
-        this.setTimerText(this.state.playerError || 'PLAYER unavailable')
-        return
-      }
-      try {
-        this.keepAwake(60000)
-        this.state.isPlaying = true
-        this.setStatus('Speaking...')
-        this.setTimerText('Preparing audio...')
-        ply.setSource(ply.source.FILE, { file: filePath })
-        ply.prepare()
-      } catch (e) {
-        this.state.isPlaying = false
-        console.log('Player error:', e)
-        this.setStatus('Ready')
-        this.setTimerText(`Play err: ${String(e).slice(0, 28)}`)
-      }
-    },
-
-    // Invoked by Side Service via this.call() when backend responds
     onCall(req) {
       if (!req) return
       if (req.method === 'AUDIO_DEBUG') {
         const msg = req.params && req.params.msg ? String(req.params.msg) : ''
-        if (msg) this.setTimerText(msg.slice(0, 36))
-        if (msg.indexOf('transferred') !== -1) {
-          try {
-            const st = statSync({ path: 'reply.mp3' })
-            if (st && st.size > 0) {
-              this.state.lastAudioPath = 'data://reply.mp3'
-              this.setTimerText(`MP3 saved (${Math.round(st.size / 1024)}KB)`)
-            }
-          } catch (e) {}
+        if (msg && this.state.mode === 'processing' && this.state.widgets.centerPrompt) {
+          this.state.widgets.centerPrompt.setProperty(prop.TEXT, msg.slice(0, 32))
         }
         return
       }
       if (req.method !== 'ASSISTANT_REPLY') return
+
       const payload = req.params || {}
       this.clearBusyTimeout()
-      this.state.isBusy = false
-      this.updateMicButton()
 
-      if (payload.sessionId) {
-        this.state.sessionId = payload.sessionId
-        const app = getApp()
-        if (app && app.globalData) {
-          app.globalData.sessionId = payload.sessionId
+      const app = getApp()
+      if (app && app.globalData) {
+        if (payload.sessionId) app.globalData.sessionId = payload.sessionId
+        app.globalData.lastReplyText = cleanDisplayText(payload.replyText || 'Done.', 260)
+        app.globalData.lastStatus = payload.status || 'completed'
+        app.globalData.lastTraceId = payload.traceId || ''
+        app.globalData.pendingAction =
+          payload.status === 'needs_confirmation' && payload.pendingAction
+            ? payload.pendingAction
+            : null
+        app.globalData.pendingPlayPath = ''
+
+        if (payload.audioBase64 && this.state.audioAutoPlay) {
+          try {
+            const mp3Buf = base64ToArrayBuffer(payload.audioBase64)
+            writeFileSync({ path: 'reply.mp3', data: mp3Buf })
+            app.globalData.pendingPlayPath = 'data://reply.mp3'
+          } catch (e) {
+            console.log('Save MP3 err:', e)
+          }
         }
       }
 
-      if (payload.status === 'needs_confirmation' && payload.pendingAction) {
-        const app = getApp()
-        if (app && app.globalData) {
-          app.globalData.pendingAction = payload.pendingAction
-          app.globalData.lastReplyText = payload.replyText || payload.pendingAction.summary
-          app.globalData.autoListenAfterReply = this.state.autoListenAfterReply
-          if (payload.audioBase64 && this.state.audioAutoPlay) {
-            try {
-              const mp3Buf = base64ToArrayBuffer(payload.audioBase64)
-              writeFileSync({ path: 'reply.mp3', data: mp3Buf })
-              app.globalData.pendingPlayPath = 'data://reply.mp3'
-            } catch (e) {
-              console.log('Save confirm MP3 err:', e)
-            }
-          }
-        }
-        // Use replace() instead of push() so Zepp OS destroys page/index (freeing RECORDER & RAM) before confirm mounts
+      // If HITL confirmation needed AND audio is muted/missing, go straight to Step 05 (Blue Ring)
+      if (
+        payload.status === 'needs_confirmation' &&
+        payload.pendingAction &&
+        !(app && app.globalData && app.globalData.pendingPlayPath)
+      ) {
         replace({ url: 'page/confirm' })
         return
       }
 
-      this.setStatus(payload.status === 'error' ? 'Error' : 'Reply received')
-      this.setTimerText(payload.traceId ? `Trace: ${String(payload.traceId).slice(0, 8)}` : 'Tap Mic to follow up')
-      this.setReply(payload.replyText || 'Done.')
-
-      // Save compact MP3 directly via @zos/fs and replace page to release native RECORDER codec lock
-      if (payload.audioBase64 && this.state.audioAutoPlay) {
-        try {
-          const mp3Buf = base64ToArrayBuffer(payload.audioBase64)
-          writeFileSync({ path: 'reply.mp3', data: mp3Buf })
-          const app = getApp()
-          if (app && app.globalData) {
-            app.globalData.pendingPlayPath = 'data://reply.mp3'
-          }
-          // Replace page so Zepp OS destroys the RECORDER handle before creating PLAYER
-          replace({ url: 'page/index' })
-        } catch (e) {
-          this.allowSleep()
-          this.setTimerText(`Save MP3 err: ${String(e).slice(0, 22)}`)
-        }
-      } else {
-        this.allowSleep()
-      }
+      // Transition to Step 04 (Green Ring Speaking & Transcription) — destroys RECORDER cleanly!
+      replace({ url: 'page/playback' })
     },
 
     onDestroy() {
+      this.stopRingAnim()
       if (this.state.timerHandle) {
         clearInterval(this.state.timerHandle)
         this.state.timerHandle = null
       }
       this.clearBusyTimeout()
-      try {
-        if (this.state.recorder && this.state.isRecording) this.state.recorder.stop()
-      } catch (e) {}
-      this.releaseRecorder()
-      this.releasePlayer()
-      this.allowSleep()
+      if (this.state.mode === 'listening') {
+        stopVoiceRecording()
+      }
+      allowSleep()
       this.state.widgets = {}
     },
   })

@@ -5,14 +5,20 @@ App(
     globalData: {
       sessionId: '',
       lastReplyText: '',
+      lastStatus: 'completed',
+      lastTraceId: '',
       pendingAction: null,
+      pendingPlayPath: '',
       audioAutoPlay: true,
+      userMutedOverride: false,
+      autoListenAfterReply: false,
+      startListeningOnLoad: false,
     },
     onCreate() {
-      console.log('Amazfit AI Voice Assistant app created')
+      console.log('Aether Watch AI app created')
     },
     onDestroy() {
-      console.log('Amazfit AI Voice Assistant app destroyed')
+      console.log('Aether Watch AI app destroyed')
     },
   })
 )

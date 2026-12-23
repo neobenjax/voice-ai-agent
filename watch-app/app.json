@@ -5,8 +5,8 @@
     "appName": "AI Voice Assistant",
     "appType": "app",
     "version": {
-      "code": 1,
-      "name": "1.0.0"
+      "code": 2,
+      "name": "1.2.0"
     },
     "vender": "personal",
     "description": "Personal Gemini AI Voice Assistant for Amazfit Balance with Google Workspace and HITL approvals",
@@ -29,6 +29,7 @@
         "page": {
           "pages": [
             "page/index",
+            "page/playback",
             "page/confirm"
           ]
         },
