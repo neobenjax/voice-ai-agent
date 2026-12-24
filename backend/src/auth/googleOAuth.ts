@@ -10,6 +10,7 @@ export const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/drive',
   'https://www.googleapis.com/auth/documents',
   'https://www.googleapis.com/auth/spreadsheets',
+  'https://www.googleapis.com/auth/presentations',
   'https://www.googleapis.com/auth/gmail.modify',
 ];
 
@@ -53,7 +54,8 @@ export class GoogleOAuthManager {
       scope: tokens.scope ?? null,
       token_type: tokens.token_type ?? null,
     });
-    this.logger.info('Google OAuth tokens saved successfully');
+    this.store.clearAllCache();
+    this.logger.info('Google OAuth tokens saved successfully (cache cleared)');
   }
 
   isAuthorized(): boolean {

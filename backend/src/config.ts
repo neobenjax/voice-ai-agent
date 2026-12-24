@@ -25,10 +25,20 @@ export interface AppConfig {
   budgetHardStop: boolean;
   maxAudioDurationSec: number;
   ttsBitrate: string;
+  maxWatchReplyChars: number;
+  maxTtsChars: number;
   userTimezone: string;
   googleClientId: string;
   googleClientSecret: string;
   googleRedirectUri: string;
+  cacheEnabled: boolean;
+  cacheReadToolTtlSec: number;
+  cacheWebSearchTtlSec: number;
+  cacheQueryTtlSec: number;
+  driveTrackerFolderName: string;
+  driveTrackerSheetName: string;
+  mcpConfigPath: string;
+  mcpMaxStdioServers: number;
 }
 
 function parseNumber(val: string | undefined, fallback: number): number {
@@ -43,6 +53,7 @@ function parseBool(val: string | undefined, fallback: boolean): boolean {
 
 export function loadConfig(): AppConfig {
   const cwd = process.cwd();
+  const defaultMaxStdio = process.platform === 'android' ? 2 : 5;
   return {
     host: (process.env.HOST || '0.0.0.0').trim() || '0.0.0.0',
     port: parseNumber(process.env.PORT, 8080),
@@ -65,9 +76,19 @@ export function loadConfig(): AppConfig {
     budgetHardStop: parseBool(process.env.BUDGET_HARD_STOP, true),
     maxAudioDurationSec: parseNumber(process.env.MAX_AUDIO_DURATION_SEC, 60),
     ttsBitrate: process.env.TTS_BITRATE || '48k',
+    maxWatchReplyChars: parseNumber(process.env.MAX_WATCH_REPLY_CHARS, 500),
+    maxTtsChars: parseNumber(process.env.MAX_TTS_CHARS, 260),
     userTimezone: process.env.USER_TIMEZONE || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
     googleClientId: process.env.GOOGLE_CLIENT_ID || '',
     googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || '',
     googleRedirectUri: process.env.GOOGLE_REDIRECT_URI || 'http://localhost:8080/auth/google/callback',
+    cacheEnabled: parseBool(process.env.CACHE_ENABLED, true),
+    cacheReadToolTtlSec: parseNumber(process.env.CACHE_READ_TOOL_TTL_SEC, 180),
+    cacheWebSearchTtlSec: parseNumber(process.env.CACHE_WEB_SEARCH_TTL_SEC, 1800),
+    cacheQueryTtlSec: parseNumber(process.env.CACHE_QUERY_TTL_SEC, 300),
+    driveTrackerFolderName: (process.env.DRIVE_TRACKER_FOLDER_NAME || 'AI Assistant').trim() || 'AI Assistant',
+    driveTrackerSheetName: (process.env.DRIVE_TRACKER_SHEET_NAME || 'AI Assistant Tracker').trim() || 'AI Assistant Tracker',
+    mcpConfigPath: (process.env.MCP_CONFIG_PATH || '').trim(),
+    mcpMaxStdioServers: parseNumber(process.env.MCP_MAX_STDIO_SERVERS, defaultMaxStdio),
   };
 }

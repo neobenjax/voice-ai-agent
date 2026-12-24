@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { AppStore, PendingActionRecord } from '../db/store';
 import { TOOL_SPEC_MAP, ToolSpec } from '../tools/registry';
+import { ToolRegistryProvider } from '../tools/toolRouter';
 import { Logger } from '../observability/logger';
 
 export type HitlDecision = 'confirm' | 'always_approve' | 'cancel';
@@ -13,13 +14,19 @@ export interface HitlCheckResult {
 export class HitlEngine {
   constructor(
     private store: AppStore,
-    private logger: Logger
+    private logger: Logger,
+    private registry?: ToolRegistryProvider
   ) {}
+
+  private resolveSpec(toolName: string): ToolSpec | undefined {
+    return this.registry?.getToolSpec(toolName) ?? TOOL_SPEC_MAP.get(toolName);
+  }
 
   /**
    * Checks whether a tool invocation needs Human-in-the-Loop approval.
-   * All actions require HITL by default unless the user has previously chosen
-   * "Always Approve" for a permitted non-harmful tool.
+   * All actions require HITL by default unless:
+   *  - The tool is a pure local side-effect-free math tool (`autoApprove: true`), OR
+   *  - The user has previously chosen "Always Approve" for a permitted non-harmful tool.
    */
   evaluateToolCall(params: {
     sessionId: string;
@@ -27,9 +34,17 @@ export class HitlEngine {
     toolName: string;
     args: Record<string, unknown>;
   }): HitlCheckResult {
-    const spec: ToolSpec | undefined = TOOL_SPEC_MAP.get(params.toolName);
+    const spec = this.resolveSpec(params.toolName);
     if (!spec) {
       throw new Error(`Unregistered tool requested: ${params.toolName}`);
+    }
+
+    if (spec.autoApprove) {
+      this.logger.debug('HITL bypassed for pure local deterministic tool', {
+        trace_id: params.traceId,
+        tool: spec.name,
+      });
+      return { requiresApproval: false };
     }
 
     // Check if an "Always Approve" rule exists AND this tool is allowed to be auto-approved
@@ -87,7 +102,7 @@ export class HitlEngine {
     }
 
     if (decision === 'always_approve') {
-      const spec = TOOL_SPEC_MAP.get(action.tool_name);
+      const spec = this.resolveSpec(action.tool_name);
       if (spec && spec.allowAlwaysApprove) {
         this.store.setHitlRule(action.tool_name, 'always_approve');
         this.store.updatePendingActionStatus(actionId, 'always_approved');

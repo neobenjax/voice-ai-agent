@@ -9,6 +9,9 @@ import { UsageTracker } from './observability/usageTracker';
 import { GoogleOAuthManager } from './auth/googleOAuth';
 import { AudioPipeline } from './audio/audioPipeline';
 import { GoogleWorkspaceExecutor } from './tools/googleWorkspace';
+import { WebSearchService } from './tools/webSearch';
+import { McpToolManager } from './tools/mcpManager';
+import { UnifiedToolRouter } from './tools/toolRouter';
 import { HitlEngine } from './agent/hitlEngine';
 import { GeminiAgentHarness } from './agent/geminiAgent';
 import { createAuthRoutes } from './routes/authRoutes';
@@ -23,9 +26,28 @@ export function createServer() {
   const usageTracker = new UsageTracker(store, config, logger);
   const oauth = new GoogleOAuthManager(config, store, logger);
   const audioPipeline = new AudioPipeline(config, logger, usageTracker);
-  const executor = new GoogleWorkspaceExecutor(oauth, usageTracker, logger);
-  const hitl = new HitlEngine(store, logger);
-  const agent = new GeminiAgentHarness(config, store, hitl, executor, usageTracker, logger);
+  const workspaceExecutor = new GoogleWorkspaceExecutor(oauth, usageTracker, logger, config, store);
+  const webSearch = new WebSearchService(config, usageTracker, logger);
+  const mcpManager = new McpToolManager(config, usageTracker, logger);
+  const toolRouter = new UnifiedToolRouter(
+    config,
+    store,
+    usageTracker,
+    logger,
+    workspaceExecutor,
+    webSearch,
+    mcpManager
+  );
+  const hitl = new HitlEngine(store, logger, toolRouter);
+  const agent = new GeminiAgentHarness(
+    config,
+    store,
+    hitl,
+    toolRouter,
+    usageTracker,
+    logger,
+    toolRouter
+  );
 
   const app = express();
   app.use(cors());
@@ -71,6 +93,9 @@ export function createServer() {
       model: config.geminiModel,
       ttsModel: config.geminiTtsModel,
       googleAuthorized: oauth.isAuthorized(),
+      toolCount: toolRouter.getAllDeclarations().length,
+      mcpServers: mcpManager.getStatus(),
+      cache: store.getCacheStats(),
     });
   });
 
@@ -80,11 +105,19 @@ export function createServer() {
   app.use('/api/usage', requireAuth, createUsageRoutes(usageTracker, store));
   app.use('/dashboard', requireAuth, createDashboardRoute(usageTracker, store));
 
-  return { app, config, logger, store };
+  return { app, config, logger, store, mcpManager, toolRouter };
 }
 
 if (require.main === module) {
-  const { app, config, logger, store } = createServer();
+  const { app, config, logger, store, mcpManager } = createServer();
+
+  // Connect configured MCP servers asynchronously (non-fatal on Termux if offline)
+  mcpManager.initializeFromConfig().catch((err) => {
+    logger.warn('MCP startup initialization encountered an error', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  });
+
   const server = app.listen(config.port, config.host, () => {
     logger.info('Amazfit AI Assistant backend started', {
       host: config.host,
@@ -94,14 +127,24 @@ if (require.main === module) {
       tts_model: config.geminiTtsModel,
       daily_budget_usd: config.dailyBudgetUsd,
       monthly_budget_usd: config.monthlyBudgetUsd,
+      cache_enabled: config.cacheEnabled,
+      mcp_config: config.mcpConfigPath || 'none',
     });
   });
 
   const shutdown = () => {
     logger.info('Shutting down backend...');
-    server.close(() => {
-      store.close();
+    const forceExit = setTimeout(() => {
+      logger.warn('Forced shutdown after timeout');
       process.exit(0);
+    }, 5000);
+    forceExit.unref();
+
+    void mcpManager.closeAll().finally(() => {
+      server.close(() => {
+        store.close();
+        process.exit(0);
+      });
     });
   };
 

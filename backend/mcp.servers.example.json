@@ -1,0 +1,23 @@
+{
+  "servers": [
+    {
+      "id": "weather_remote",
+      "transport": "streamable-http",
+      "url": "https://your-weather-mcp.example.com/mcp",
+      "enabled": false,
+      "defaultRiskLevel": "read",
+      "allowAlwaysApprove": true,
+      "cacheable": true,
+      "cacheTtlSec": 900
+    },
+    {
+      "id": "local_example",
+      "transport": "stdio",
+      "command": "node",
+      "args": ["./scripts/example-mcp-server.js"],
+      "enabled": false,
+      "defaultRiskLevel": "write_high_risk",
+      "allowAlwaysApprove": false
+    }
+  ]
+}
