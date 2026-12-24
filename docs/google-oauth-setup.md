@@ -22,11 +22,12 @@ This guide walks you through creating the **Google Cloud OAuth 2.0 credentials**
 
 1. Open the [Google Cloud Console](https://console.cloud.google.com/).
 2. Create a new project (e.g., `amazfit-ai-assistant`) or select the same project created in Part 1.
-3. In the left menu, go to **APIs & Services → Library**, search for, and **Enable** each of the following 5 APIs:
+3. In the left menu, go to **APIs & Services → Library**, search for, and **Enable** each of the following 6 APIs:
    - **Google Calendar API**
    - **Google Drive API**
    - **Google Docs API**
    - **Google Sheets API**
+   - **Google Slides API**
    - **Gmail API**
 
 ---
@@ -44,6 +45,7 @@ This guide walks you through creating the **Google Cloud OAuth 2.0 credentials**
    - `https://www.googleapis.com/auth/drive`
    - `https://www.googleapis.com/auth/documents`
    - `https://www.googleapis.com/auth/spreadsheets`
+   - `https://www.googleapis.com/auth/presentations`
    - `https://www.googleapis.com/auth/gmail.modify`
 5. **Test Users (Important!):**
    - Keep the app in **Testing** publishing status (no Google verification review required for personal use).

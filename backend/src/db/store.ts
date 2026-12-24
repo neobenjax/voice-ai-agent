@@ -62,7 +62,7 @@ export interface UsageEventRecord {
   id?: number;
   trace_id: string;
   session_id: string;
-  event_type: 'gemini_chat' | 'gemini_tts' | 'google_tool' | 'budget_blocked';
+  event_type: 'gemini_chat' | 'gemini_tts' | 'google_tool' | 'mcp_tool' | 'cache_hit' | 'budget_blocked';
   model_or_tool: string;
   prompt_tokens: number;
   output_tokens: number;
@@ -161,6 +161,23 @@ export class AppStore {
       );
       CREATE INDEX IF NOT EXISTS idx_usage_created ON usage_events(created_at);
       CREATE INDEX IF NOT EXISTS idx_usage_trace ON usage_events(trace_id);
+
+      CREATE TABLE IF NOT EXISTS response_cache (
+        cache_key TEXT PRIMARY KEY,
+        namespace TEXT NOT NULL,
+        value_json TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        hit_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_cache_ns ON response_cache(namespace);
+      CREATE INDEX IF NOT EXISTS idx_cache_exp ON response_cache(expires_at);
+
+      CREATE TABLE IF NOT EXISTS app_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
     `);
   }
 
@@ -413,5 +430,96 @@ export class AppStore {
 
   getRecentUsageEvents(limit = 50): UsageEventRecord[] {
     return this.getUsageEvents({ limit });
+  }
+
+  // --- Response & Tool Cache ---
+
+  getCache<T>(cacheKey: string): T | null {
+    const now = Date.now();
+    const row = this.db
+      .prepare('SELECT value_json, expires_at FROM response_cache WHERE cache_key = ?')
+      .get(cacheKey) as { value_json?: string; expires_at?: number } | undefined;
+
+    if (!row || typeof row.value_json !== 'string') {
+      return null;
+    }
+    if (typeof row.expires_at === 'number' && row.expires_at <= now) {
+      this.db.prepare('DELETE FROM response_cache WHERE cache_key = ?').run(cacheKey);
+      return null;
+    }
+
+    this.db.prepare('UPDATE response_cache SET hit_count = hit_count + 1 WHERE cache_key = ?').run(cacheKey);
+    try {
+      return JSON.parse(row.value_json) as T;
+    } catch {
+      this.db.prepare('DELETE FROM response_cache WHERE cache_key = ?').run(cacheKey);
+      return null;
+    }
+  }
+
+  setCache(cacheKey: string, namespace: string, value: unknown, ttlSec: number): void {
+    if (ttlSec <= 0) return;
+    const now = Date.now();
+    const expiresAt = now + Math.floor(ttlSec * 1000);
+    const createdAt = new Date(now).toISOString();
+    const valueJson = JSON.stringify(value);
+
+    this.db
+      .prepare(
+        `INSERT INTO response_cache (cache_key, namespace, value_json, expires_at, hit_count, created_at)
+         VALUES (?, ?, ?, ?, 0, ?)
+         ON CONFLICT(cache_key) DO UPDATE SET
+           namespace = excluded.namespace,
+           value_json = excluded.value_json,
+           expires_at = excluded.expires_at,
+           created_at = excluded.created_at`
+      )
+      .run(cacheKey, namespace, valueJson, expiresAt, createdAt);
+  }
+
+  invalidateCacheNamespace(namespace: string): number {
+    const res = this.db.prepare('DELETE FROM response_cache WHERE namespace = ?').run(namespace);
+    return res.changes;
+  }
+
+  clearAllCache(): number {
+    const res = this.db.prepare('DELETE FROM response_cache').run();
+    return res.changes;
+  }
+
+  clearExpiredCache(): number {
+    const res = this.db.prepare('DELETE FROM response_cache WHERE expires_at <= ?').run(Date.now());
+    return res.changes;
+  }
+
+  getCacheStats(): { entries: number; total_hits: number } {
+    this.clearExpiredCache();
+    const row = this.db
+      .prepare('SELECT COUNT(*) as entries, COALESCE(SUM(hit_count), 0) as total_hits FROM response_cache')
+      .get() as { entries?: number; total_hits?: number } | undefined;
+    return {
+      entries: Number(row?.entries || 0),
+      total_hits: Number(row?.total_hits || 0),
+    };
+  }
+
+  // --- Key-Value Metadata (e.g., Drive Tracker IDs) ---
+
+  getMeta(key: string): string | null {
+    const row = this.db.prepare('SELECT value FROM app_meta WHERE key = ?').get(key) as
+      | { value?: string }
+      | undefined;
+    return typeof row?.value === 'string' ? row.value : null;
+  }
+
+  setMeta(key: string, value: string): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO app_meta (key, value, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+      )
+      .run(key, value, now);
   }
 }

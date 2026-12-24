@@ -8,6 +8,7 @@ import { AppConfig } from '../config';
 import { Logger } from '../observability/logger';
 import { UsageTracker } from '../observability/usageTracker';
 import { wrapZeppOpusToOgg, extractOggToZeppOpus } from './zeppOpusToOgg';
+import { formatTtsText } from '../utils/timeAndText';
 
 const execFileAsync = promisify(execFile);
 
@@ -84,6 +85,7 @@ export interface TtsResult {
 export class AudioPipeline {
   private audioCacheDir: string;
   private ffmpegBin: string;
+  private genaiClient: GoogleGenAI | null;
 
   constructor(
     private config: AppConfig,
@@ -93,6 +95,9 @@ export class AudioPipeline {
     this.audioCacheDir = path.join(this.config.dataDir, 'audio-cache');
     fs.mkdirSync(this.audioCacheDir, { recursive: true });
     this.ffmpegBin = resolveFfmpegPath({ explicitPath: this.config.ffmpegPath });
+    this.genaiClient = this.config.geminiApiKey
+      ? new GoogleGenAI({ apiKey: this.config.geminiApiKey })
+      : null;
     this.logger.debug('AudioPipeline initialized', { ffmpeg_bin: this.ffmpegBin });
   }
 
@@ -140,18 +145,11 @@ export class AudioPipeline {
 
     fs.writeFileSync(inPath, workingBuffer);
     try {
-      await execFileAsync(this.ffmpegBin, [
-        '-y',
-        '-i',
-        inPath,
-        '-ar',
-        '16000',
-        '-ac',
-        '1',
-        '-f',
-        'wav',
-        outPath,
-      ]);
+      await execFileAsync(
+        this.ffmpegBin,
+        ['-y', '-i', inPath, '-ar', '16000', '-ac', '1', '-f', 'wav', outPath],
+        { timeout: 15000 }
+      );
       const wavBuffer = fs.readFileSync(outPath);
       this.logger.debug('Audio converted to WAV for Gemini', {
         trace_id: traceId,
@@ -185,11 +183,20 @@ export class AudioPipeline {
       return null;
     }
 
+    const budget = this.usageTracker.checkBudget(traceId, sessionId);
+    if (!budget.allowed) {
+      this.logger.warn('Skipping TTS synthesis due to budget hard stop', { trace_id: traceId });
+      return null;
+    }
+
     const start = Date.now();
-    const cleanText = text.replace(/[*_`#]/g, '').trim().slice(0, 1200);
+    const cleanText = formatTtsText(text, this.config.maxTtsChars);
+    if (!cleanText) {
+      return null;
+    }
 
     try {
-      const ai = new GoogleGenAI({ apiKey: this.config.geminiApiKey });
+      const ai = this.genaiClient ?? new GoogleGenAI({ apiKey: this.config.geminiApiKey });
       const response = await ai.models.generateContent({
         model: this.config.geminiTtsModel,
         contents: [{ role: 'user', parts: [{ text: cleanText }] }],
@@ -350,6 +357,7 @@ export class AudioPipeline {
 
       // Encode as standard MPEG-1 Layer III (44.1kHz mono, 64kbps CBR, no VBR Xing header)
       // with 200ms trailing silence pad for clean EOF in Zepp OS RTOS hardware MP3 decoders.
+      const bitrate = this.config.ttsBitrate || '48k';
       const args = isPcm
         ? [
             '-y',
@@ -368,7 +376,7 @@ export class AudioPipeline {
             '-ac',
             '1',
             '-b:a',
-            '64k',
+            bitrate,
             '-write_xing',
             '0',
             mp3OutPath,
@@ -384,13 +392,13 @@ export class AudioPipeline {
             '-ac',
             '1',
             '-b:a',
-            '64k',
+            bitrate,
             '-write_xing',
             '0',
             mp3OutPath,
           ];
 
-      await execFileAsync(this.ffmpegBin, args);
+      await execFileAsync(this.ffmpegBin, args, { timeout: 15000 });
     } finally {
       this.safeUnlink(tempIn);
     }

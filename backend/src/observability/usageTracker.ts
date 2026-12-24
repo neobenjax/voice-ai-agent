@@ -182,11 +182,12 @@ export class UsageTracker {
     latencyMs: number;
     status: 'ok' | 'error';
     detail?: string;
+    eventType?: 'google_tool' | 'mcp_tool';
   }): void {
     this.store.recordUsageEvent({
       trace_id: params.traceId,
       session_id: params.sessionId,
-      event_type: 'google_tool',
+      event_type: params.eventType ?? 'google_tool',
       model_or_tool: params.toolName,
       prompt_tokens: 0,
       output_tokens: 0,
@@ -197,6 +198,31 @@ export class UsageTracker {
       latency_ms: params.latencyMs,
       estimated_cost_usd: 0,
       status: params.status,
+      detail: params.detail ?? null,
+    });
+  }
+
+  recordCacheHit(params: {
+    traceId: string;
+    sessionId: string;
+    source: string;
+    latencyMs?: number;
+    detail?: string;
+  }): void {
+    this.store.recordUsageEvent({
+      trace_id: params.traceId,
+      session_id: params.sessionId,
+      event_type: 'cache_hit',
+      model_or_tool: params.source,
+      prompt_tokens: 0,
+      output_tokens: 0,
+      thinking_tokens: 0,
+      tts_chars: 0,
+      audio_bytes_in: 0,
+      audio_bytes_out: 0,
+      latency_ms: params.latencyMs ?? 0,
+      estimated_cost_usd: 0,
+      status: 'ok',
       detail: params.detail ?? null,
     });
   }

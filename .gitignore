@@ -21,6 +21,8 @@ client_secret*.json
 # Local runtime data & logs
 backend/data/
 backend/logs/
+backend/eval-results/
+backend/mcp.servers.json
 *.db
 *.db-wal
 *.db-shm
