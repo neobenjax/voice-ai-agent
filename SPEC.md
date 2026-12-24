@@ -24,31 +24,43 @@ Designed for 480×480 circular AMOLED (`watch-app/utils/theme.js`):
 - `watch-app/setting/index.js` — Zepp App settings UI (Backend URL, Auth Token, Auto-Play Audio, Auto-Listen).
 
 ## 4. Backend Architecture (`backend/`)
-- **Runtime:** Node.js 22+, TypeScript, Express, built-in `node:sqlite` (`DatabaseSync`), `@google/genai`, `googleapis`, `ffmpeg-static`, `zod`.
+- **Runtime:** Node.js 22+ (`>=22.0.0`), TypeScript, Express, built-in `node:sqlite` (`DatabaseSync`), `@google/genai`, `@modelcontextprotocol/sdk`, `googleapis`, optional `ffmpeg-static` (system `ffmpeg` on Android Termux/Linux), `zod`.
 - **Models:**
-  - Chat / Tool Calling: `gemini-3.5-flash-lite` (configurable via `GEMINI_CHAT_MODEL`)
+  - Chat / Tool Calling & Search Grounding: `gemini-3.5-flash-lite` (configurable via `GEMINI_MODEL`)
   - Speech Synthesis (TTS): `gemini-3.8-flash-lite-tts` (configurable via `GEMINI_TTS_MODEL`, voice `Kore`)
-- **Audio Pipeline (`backend/src/audio/`):**
-  - Inbound: Zepp `opus_demo` → Ogg/Opus (`zeppOpusToOgg.ts`) → 16 kHz mono WAV for Gemini.
-  - Outbound: Gemini TTS PCM → 44.1 kHz mono 64 kbps CBR MP3 (`-write_xing 0`, 200ms silent tail pad) returned as `audioBase64` + served at `/api/audio/:file` for `/dashboard` replay.
-- **Google Workspace Tools (`backend/src/tools/googleWorkspace.ts`):**
-  - Calendar: `calendar_list_events`, `calendar_create_event`, `calendar_delete_event`
-  - Drive / Docs / Sheets: `drive_search_files`, `docs_create_document`, `docs_append_text`, `sheets_append_row`
-  - Gmail: `gmail_list_messages`, `gmail_create_draft`, `gmail_send_email`
+- **Audio & Watch Output Pipeline (`backend/src/audio/`, `backend/src/utils/timeAndText.ts`):**
+  - Inbound: Zepp `opus_demo` → Ogg/Opus (`zeppOpusToOgg.ts`) → 16 kHz mono WAV for Gemini (15s FFmpeg timeout).
+  - Outbound: Watch display text capped at `MAX_WATCH_REPLY_CHARS` (default `500`), TTS input capped at `MAX_TTS_CHARS` (default `260`) → Gemini TTS PCM → 44.1 kHz mono CBR MP3 at `TTS_BITRATE` (default `48k`, `-write_xing 0`, 200ms silent tail pad) returned as `audioBase64` (<= 96 KB inline BLE cap) + served at `/api/audio/:id`.
+- **Built-in Tools (`backend/src/tools/`):**
+  - **Calendar:** `calendar_list_events`, `calendar_create_event`, `calendar_update_event`, `calendar_delete_event`
+  - **Gmail:** `gmail_summarize_inbox`, `gmail_search_messages`, `gmail_get_message`, `gmail_create_draft`, `gmail_send_email`
+  - **Drive:** `drive_search_files`, `drive_create_folder`, `drive_create_file`, `drive_update_file`
+  - **Docs / Sheets / Slides:** `docs_read_document`, `docs_create_draft`, `docs_append_text`, `sheets_create_spreadsheet`, `sheets_read_range`, `sheets_update_range`, `sheets_append_row`, `slides_create_presentation`, `slides_read_presentation`, `slides_add_slide`
+  - **Drive-Backed Central Hub Tracker:** `tracker_list_items`, `tracker_add_item`, `tracker_update_item` (auto-provisions `AI Assistant/AI Assistant Tracker` Sheet with `Reminders`, `Todos`, `Tracking` tabs; server-side filtered compact reads)
+  - **Web Search (`webSearch.ts`):** `web_search` using Gemini Google Search grounding (`maxOutputTokens: 220`, `thinkingBudget: 0`, watch-concise summaries)
+  - **Deterministic Unit Converter (`unitConverter.ts`):** `convert_units` (auto-approved pure local math + \$0.00 fast-path for direct conversion queries; never calls `web_search`)
+- **MCP Connectivity (`backend/src/tools/mcpManager.ts`, `toolRouter.ts`):**
+  - Connects external MCP servers configured in `MCP_CONFIG_PATH` (`streamable-http`, `sse`, or opt-in `stdio` capped by `MCP_MAX_STDIO_SERVERS`).
+  - Namespaces discovered tools (`mcp__<server>__<tool>`), normalizes JSON Schemas for Gemini, enforces default-safe HITL (`write_high_risk`, `allowAlwaysApprove: false` unless overridden), and strips backend secrets from `stdio` child environments.
+- **SQLite Caching (`backend/src/db/store.ts`):**
+  - `response_cache` table caches session-scoped read query answers and cacheable tool results (`calendar`, `gmail`, `drive`, `tracker`, `web_search`, `unit_convert`, `mcp:*`) with automatic namespace invalidation on writes and `$0.00` `cache_hit` tracking.
+  - `app_meta` table caches Drive Tracker folder/sheet IDs to avoid redundant Drive lookups.
 - **HITL Policy Engine (`backend/src/agent/hitlEngine.ts`):**
-  - Every tool action is gated by HITL unless previously granted **Always Approve** (`approval_rules` table).
-  - Hard-coded `never_auto_approve` safeguard for destructive/irreversible actions: `gmail_send_email` and `calendar_delete_event`.
-  - Voice confirmation classifier (`handleVoiceHitlResponse`) supports hands-free approval, cancellation, or clarification.
+  - Every tool action is gated by HITL unless pure local math (`convert_units`) or previously granted **Always Approve** (`hitl_rules` table).
+  - Pre-batch HITL checks prevent partial write execution on parallel tool calls.
+  - Hard-coded `allowAlwaysApprove: false` safeguard for destructive/irreversible actions (`gmail_send_email`, `calendar_delete_event`, and untrusted MCP tools).
+  - Fail-closed exact-token voice confirmation classifier (`parseVoiceHitlIntent` / `handleVoiceHitlResponse`).
 - **API Endpoints:**
-  - `GET /health` — Health & OAuth connection status
-  - `GET /auth/google`, `GET /auth/google/callback` — Google OAuth 2.0 flow
-  - `POST /api/voice/turn` — Accepts audio (multipart or Base64 JSON) or text, runs Gemini + HITL, returns `{ traceId, sessionId, status, replyText, audioBase64, audioUrl, pendingAction }`
-  - `POST /api/hitl/resolve` — Resolves pending action (`confirm` | `always_approve` | `cancel`)
-  - `GET /api/audio/:file` — Streams generated TTS MP3
-  - `GET /api/usage/summary`, `GET /api/usage/traces`, `GET /dashboard` — Real-time observability dashboard with token/cost breakdown, inline `<audio controls>` TTS playback, and daily/monthly USD budget hard-stops.
+  - `GET /health` — Health, OAuth status, tool count, MCP server status, and cache stats
+  - `GET /auth/google`, `GET /auth/google/callback` — Google OAuth 2.0 flow (clears cache on re-auth)
+  - `POST /api/voice-turn`, `POST /api/text-turn` — Accepts audio (multipart or Base64 JSON) or text, runs Gemini + HITL + cache, returns `{ traceId, sessionId, status, replyText, cached, audioBase64, audioUrl, pendingAction }`
+  - `POST /api/hitl/resolve`, `GET/DELETE /api/hitl/rules` — Resolves pending actions and manages Always-Approve rules
+  - `GET /api/audio/:id` — Streams generated TTS MP3
+  - `GET /api/usage/summary`, `GET /api/usage/traces`, `GET /dashboard` — Real-time observability dashboard with token/cost/cache-hit breakdown and daily/monthly USD budget hard-stops.
 
 ## 5. Security & Governance
 - Bearer token authentication (`APP_AUTH_TOKEN`) on all `/api/*` endpoints.
-- OAuth refresh tokens stored locally in SQLite (`backend/data/assistant.sqlite`), never committed to Git.
+- OAuth refresh tokens stored locally in SQLite (`backend/data/assistant.db`), never committed to Git.
+- Gmail MIME headers sanitized against CRLF injection; Sheets/Tracker writes use `valueInputOption: 'RAW'` against formula injection; `stdio` MCP subprocesses receive only a safe OS/Termux env allowlist.
 - End-to-end `trace_id` propagation across watch, phone side-service, backend structured logs (`backend/logs/app.log`), and SQLite usage ledger.
-- Configurable daily (`DAILY_BUDGET_USD`) and monthly (`MONTHLY_BUDGET_USD`) spending caps that block further Gemini calls when exceeded.
+- Configurable daily (`DAILY_BUDGET_USD`) and monthly (`MONTHLY_BUDGET_USD`) spending caps enforced on every agent step, web search, and TTS synthesis call.

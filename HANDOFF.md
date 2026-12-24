@@ -1,22 +1,34 @@
-# Live Handoff — Iteration `v1.3.0` (2026-12-23)
+# Live Handoff — MVP Phase 1 (`v1.4.0` / 2026-12-24)
 
 ## Current State
-- **Branch:** `deploy_backend_free_tier` → merged into `main` (release tag: `v1.3.0`)
-- **Status:** Backend is now **Android Termux (non-root) ready** so the personal AI Voice Assistant can run 24/7 directly on your Android phone at `http://127.0.0.1:8080` without keeping a PC on, while still supporting PC dev and Docker/Cloud Run.
-- **Verification:** `backend` `npm run build` (0 errors) and `npm test` (13/13 passing); all 7 Termux scripts verified with LF line endings.
+- **Branch:** `feat/phase1-mcp-workspace-cache-evals` → merged into `main` via **PR #5** (`b45fd99`)
+- **Status:** **MVP Phase 1 is complete and merged to `main`.** Ready for field testing on Android Termux + Amazfit Balance before starting **MVP Phase 2 (`@google/adk` TypeScript orchestration migration)**.
+- **Verification:** `backend` `npm run build` (0 errors), `npm test` (**26/26 passing** across `core.test.ts` + `evals.test.ts` including in-memory MCP server & 5 independent cross-model adversarial tests), `dist/index.js` boot verified with zero native runtime addons.
 
-## What Works Right Now
-- **On-Phone Android Termux Hosting:** `scripts/termux/setup-termux.sh` installs Node 22 + native `ffmpeg`, skips incompatible `ffmpeg-static` via `--omit=optional`, builds `backend/`, and configures loopback-only `HOST=127.0.0.1`.
-- **Battery-Friendly 1-Tap Controls:** `scripts/termux/install-shortcuts.sh` installs 6 **Termux:Widget** shortcuts (`AI-Start`, `AI-Stop`, `AI-Status`, `AI-Dashboard`, `AI-Logs`, `AI-Update`) that manage `termux-wake-lock` / `termux-wake-unlock`, open `/dashboard?token=...`, and pull updates via `git pull`.
-- **Watch App (Aether Watch AI 6-step UI):** End-to-end hands-free voice workflow + HITL confirmation + shared media engine (`watch-app/utils/media.js`) running smoothly on physical Amazfit Balance.
-- **Documentation:** [docs/android-termux-setup.md](docs/android-termux-setup.md) (temporary public sync — can be made private/local later) and [docs/future-mvp-roadmap.md](docs/future-mvp-roadmap.md) (Google Cloud Run + GCS FUSE).
+## What Was Delivered in MVP Phase 1
+- **Standardized MCP Connectivity (`@modelcontextprotocol/sdk`):** `McpToolManager` (`streamable-http`, `sse`, opt-in `stdio` with Termux `MCP_MAX_STDIO_SERVERS` cap, secret-stripped env allowlist, non-fatal startup, 20s request timeout, default-safe HITL) + `UnifiedToolRouter` + `backend/mcp.servers.example.json`.
+- **All 11 Voice Use Cases Covered:**
+  - Calendar query, create, **update**, delete
+  - Gmail **inbox summary**, search, **full message read**, draft, send
+  - Drive search, **create folder/file**, **update/rename/move**
+  - Docs create/read/append, Sheets **create**/read/**update**/append, **Google Slides create/read/add slide** (+ `presentations` OAuth scope)
+  - **Drive-Backed Central Hub Tracker** (`AI Assistant/AI Assistant Tracker` Sheet with `Reminders`, `Todos`, `Tracking` tabs; server-side filtered compact reads)
+  - **Budget-Conscious Web Search** (`WebSearchService` via Gemini Google Search grounding, `maxOutputTokens: 220`, `thinkingBudget: 0`)
+- **Budget Economics, Caching & Deterministic Math:**
+  - `convert_units` deterministic local math engine (`backend/src/tools/unitConverter.ts`) + \$0.00 fast-path for direct conversion queries (never calls `web_search`).
+  - Persistent SQLite `response_cache` (session-scoped query cache + tool read cache + automatic namespace invalidation on writes + `cache_hit` tracking).
+  - Watch screen & audio caps (`MAX_WATCH_REPLY_CHARS=500`, `MAX_TTS_CHARS=260`, `TTS_BITRATE=48k`) + budget hard-stop enforced on every agent step and TTS synthesis.
+- **Independent Cross-Model Audit Hardening:** Fail-closed exact-token Voice HITL parsing (`parseVoiceHitlIntent`), pre-batch HITL checks for parallel calls, IANA `USER_TIMEZONE` offset calculation, Gmail CRLF header sanitization, Sheets `RAW` input (no formula injection), and 15s FFmpeg timeouts.
 
-## Quick Start for Next Thread
-1. **On Android (Termux):** Clone/pull `main`, run `bash scripts/termux/setup-termux.sh`, edit `backend/.env`, run `start-assistant.sh`, authorize at `open-dashboard.sh --auth`, and set Zepp App Backend URL to `http://127.0.0.1:8080`.
-2. **On PC:** `cd backend && npm run dev` (or `npm run build && npm test`).
-3. Read `CONTEXT.md` first for Balance `@zos/media` and Android Termux rules before editing code.
+## Before Field Testing on Android Termux + Watch
+1. Pull latest `main` on Termux (`AI-Update` shortcut or `bash scripts/termux/update-assistant.sh`).
+2. In **Google Cloud Console → APIs & Services → Library**, enable **Google Slides API** (if not already enabled).
+3. Re-authorize once via `bash scripts/termux/open-dashboard.sh --auth` (or `http://localhost:8080/auth/google`) so the new `presentations` scope is granted.
+4. Optionally tune new env vars in `backend/.env` (see `backend/.env.example`: `MAX_WATCH_REPLY_CHARS`, `MAX_TTS_CHARS`, `CACHE_*`, `MCP_CONFIG_PATH`).
 
-## Known Areas for Next Iteration
-- **Android Termux Field Test:** Verify end-to-end watch → Zepp Side Service → `127.0.0.1:8080` Termux backend flow on physical Android device and remove private setup guides from the public repo once synced locally.
-- **UX Polish & Conversational Flow:** Smoother multi-turn follow-ups (optional auto-listen after playback without requiring `NEW`) and cleaner scrolling for longer transcripts on the 480×480 screen.
-- **Future MVP Cloud Hosting:** Deploy `backend/Dockerfile` to **Google Cloud Run + GCS FUSE Volume Storage** (or Firestore/Turso) when multi-device or iOS support is needed (see `docs/future-mvp-roadmap.md`).
+## Next Milestone — MVP Phase 2 (`@google/adk` Migration)
+After Termux + Amazfit Balance field testing passes:
+1. Migrate orchestration internals in `backend/src/agent/` from the custom loop to **Google ADK for TypeScript (`@google/adk` core only — never `@google/adk-devtools` on Termux)**.
+2. Implement `SqliteSessionService` on top of existing `node:sqlite` `AppStore`.
+3. Map `UsageTracker` to `beforeModelCallback` / `afterModelCallback` and `HitlEngine` to `beforeToolCallback`.
+4. Add optional `AGENT_TOPOLOGY=single|multi` specialist routing and enforce 100% parity on the Phase 1 deterministic + cross-model eval suites.

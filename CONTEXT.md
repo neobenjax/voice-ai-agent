@@ -11,11 +11,14 @@
 [Amazfit Balance Watch App (Zepp OS / QuickJS)]
    └─ ZML BLE messaging (chunked Base64 audio) ──► [Zepp Phone App Side Service (app-side/index.js)]
                                                         └─ HTTP JSON / Multipart ──► [Node.js + TS Backend (port 8080)]
-                                                                                         ├─ FFmpeg (opus_demo ↔ WAV / MP3)
-                                                                                         ├─ Gemini 3.5 Flash-Lite + TTS
-                                                                                         ├─ HITL Approval Engine + SQLite
-                                                                                         ├─ Google Workspace OAuth 2.0
-                                                                                         └─ /dashboard (Usage, Cost, Audio Logs)
+                                                                                         ├─ FFmpeg (opus_demo ↔ WAV / MP3, 15s timeout)
+                                                                                         ├─ Gemini 3.5 Flash-Lite + TTS (watch/TTS char caps)
+                                                                                         ├─ UnifiedToolRouter + SQLite Response/Tool Cache
+                                                                                         ├─ HITL Approval Engine (strict token Voice HITL)
+                                                                                         ├─ Google Workspace (Calendar, Gmail, Drive, Docs, Sheets, Slides)
+                                                                                         ├─ Drive-Backed Central Hub Tracker + Web Search + Unit Converter
+                                                                                         ├─ McpToolManager (@modelcontextprotocol/sdk, HTTP/SSE/opt-in stdio)
+                                                                                         └─ /dashboard (Usage, Cost, Cache Hits, Audio Logs)
 ```
 
 ## 3. Hard-Won Lessons (DO NOT REPEAT THESE MISTAKES)
@@ -35,10 +38,13 @@ Full details in [docs/zepp-os-balance-audio-notes.md](docs/zepp-os-balance-audio
 - **Exiting the App:** Use `home()` from `@zos/router` (NOT `exit()` from `@zos/app`).
 - **QuickJS Memory:** Encode/decode Base64 in chunks (`watch-app/utils/codec.js`) to avoid QuickJS OOM on audio buffers.
 
-### C. Backend & Gemini 3.5 Quirks
+### C. Backend, MCP & Gemini 3.5 Quirks
 - **Deprecated Models:** `gemini-2.5-flash` is deprecated; use `gemini-3.5-flash-lite` for chat/tool-calling and `gemini-3.8-flash-lite-tts` for speech synthesis (configured in `backend/.env`).
 - **`thought_signature` Preservation:** Gemini 3.5 rejects multi-turn function calls (`400 Function call is missing a thought_signature`) unless you push the exact `response.candidates[0].content` object back into conversation history.
-- **Calendar Timezones:** Always pass the user's explicit numeric UTC offset (e.g., `-05:00`) in the system prompt and normalize ISO timestamps with `normalizeLocalIso()` + `timeZone` in `backend/src/tools/googleWorkspace.ts`.
+- **Calendar Timezones (Termux & Cloud Run):** Always compute the numeric UTC offset from `USER_TIMEZONE` via `getTimeZoneOffsetIso()` / `normalizeIsoWithTimezone()` in `backend/src/utils/timeAndText.ts` (never rely on host `Date.getTimezoneOffset()` which breaks on UTC Cloud Run containers).
+- **Deterministic Math & Caching:** Measurement conversions (`backend/src/tools/unitConverter.ts`) run deterministically at \$0 cost and never invoke `web_search`. Repeated session-scoped read queries and cacheable tool results are cached in SQLite `response_cache` and automatically invalidated on writes.
+- **Voice HITL Fail-Closed Parsing:** Always use exact-token matching (`parseVoiceHitlIntent` in `geminiAgent.ts`) — never `.includes('CONFIRM')`, which can execute on negated replies like `"DO NOT CONFIRM — CANCEL"`.
+- **MCP on Termux (Non-Root ARM64):** `@modelcontextprotocol/sdk` is pure JS/TS (zero native addons). Prefer remote `streamable-http` / `sse` MCP servers on Android; cap local `stdio` servers (`MCP_MAX_STDIO_SERVERS=2` default on Android), use `buildSafeStdioEnv()` so backend secrets never leak to child processes while preserving Termux `PREFIX`/`TMPDIR`, and never install `@google/adk-devtools` on Termux (pulls native `esbuild`/`@mikro-orm/sqlite`).
 - **Logger Redaction:** Keep `SENSITIVE_KEYS` in `backend/src/observability/logger.ts` narrow so `prompt_tokens` / `output_tokens` are not redacted.
 - **SQLite:** Uses Node 22 built-in `node:sqlite` (`DatabaseSync`) — zero native C++ build dependencies on Windows or Android Termux.
 - **Android Termux (Non-Root Local Hosting):** `ffmpeg-static` is an `optionalDependency`; `resolveFfmpegPath()` prefers `FFMPEG_PATH` and native system `ffmpeg` (`pkg install ffmpeg`) on Android/Linux. Set `HOST=127.0.0.1` so the backend is only reachable by the phone's Zepp Side Service (`http://127.0.0.1:8080`) and local browser.
@@ -46,7 +52,8 @@ Full details in [docs/zepp-os-balance-audio-notes.md](docs/zepp-os-balance-audio
 ## 4. Development Commands
 - **Backend (PC):** `cd backend && npm run dev` (port `8080`, dashboard at `http://localhost:8080/dashboard`)
 - **Backend (Android Termux):** `bash scripts/termux/setup-termux.sh`, `start-assistant.sh`, `stop-assistant.sh`, `update-assistant.sh`, `install-shortcuts.sh` (see [docs/android-termux-setup.md](docs/android-termux-setup.md))
-- **Backend Verification:** `cd backend && npm run build && npm test`
+- **Backend Verification:** `cd backend && npm run build && npm test` (26 deterministic unit + MCP + adversarial eval tests)
+- **Live Golden-Prompt Evals (Opt-in):** `cd backend && npm run eval:live` (requires `GEMINI_API_KEY`, uses safe mock executors)
 - **Watch Build & Sideload:** `cd watch-app && zeus build` / `zeus preview`
-- **Google OAuth Setup:** See [docs/google-oauth-setup.md](docs/google-oauth-setup.md)
+- **Google OAuth Setup:** See [docs/google-oauth-setup.md](docs/google-oauth-setup.md) (6 APIs including Google Slides)
 - **Future Cloud Roadmap:** See [docs/future-mvp-roadmap.md](docs/future-mvp-roadmap.md) (Google Cloud Run + GCS FUSE)
