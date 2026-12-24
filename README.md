@@ -8,13 +8,15 @@ A personal AI Voice Assistant for the **Amazfit Balance** (Zepp OS 3.0+) powered
   - Device App (`page/`): `@zos/media` voice recording (`.opus`), speaker playback (`.mp3`), Auto-Play / Mute toggle, multi-turn Follow-up, and HITL confirmation screen (`Confirm` / `Always Approve` / `Cancel`).
   - Side Service (`app-side/`): BLE `TransferFile` bridge and `fetch()` / `network.downloader` client with `X-Trace-Id` propagation.
   - Settings App (`setting/`): Mobile UI in the Zepp App for Backend URL, Auth Token, and audio preferences.
-- **`backend/`** — Dockerized Node.js + TypeScript Express server (runs locally or on Google Cloud Run):
+- **`backend/`** — Node.js + TypeScript Express server (runs on Android Termux, locally on PC, or Docker/Google Cloud Run):
   - Gemini Agent Harness (`@google/genai`) with native audio input, multi-turn memory, and function calling.
   - HITL Policy Engine with persistent `Always Approve` rules and `never_auto_approve` safeguards for high-risk actions.
   - Google Workspace OAuth 2.0 integration (Calendar, Drive, Docs, Sheets, Gmail).
   - Structured JSON logging, SQLite API usage & cost ledger, daily/monthly budget guardrails, and a lightweight `/dashboard` web UI.
-- **`docs/`** — Step-by-step setup guides:
+- **`docs/`** — Step-by-step setup guides & roadmap:
   - [Google OAuth 2.0 & Gemini API Setup Guide](docs/google-oauth-setup.md)
+  - [Android Termux 24/7 Local Setup Guide (Non-Root)](docs/android-termux-setup.md)
+  - [Future MVP Roadmap (Google Cloud Run + GCS FUSE)](docs/future-mvp-roadmap.md)
 
 ## Quick Start
 

@@ -1,22 +1,22 @@
-# Live Handoff — Iteration `v1.2.0` (2026-12-23)
+# Live Handoff — Iteration `v1.3.0` (2026-12-23)
 
 ## Current State
-- **Branch:** `feat/polish-watch-handsfree` (ready for PR into `main`; next tag: `v1.2.0`)
-- **Status:** End-to-end hands-free voice workflow is **working without freezes or reboots** on physical **Amazfit Balance** (Zepp OS 4.0, SW `3.28.90.1`, API Level `3.6`).
-- **Verification:** `watch-app` `zeus build` (0 errors, 6 JS bundles, 4 QJSC compiled); `backend` `npm test` (9/9 passing).
+- **Branch:** `deploy_backend_free_tier` → merged into `main` (release tag: `v1.3.0`)
+- **Status:** Backend is now **Android Termux (non-root) ready** so the personal AI Voice Assistant can run 24/7 directly on your Android phone at `http://127.0.0.1:8080` without keeping a PC on, while still supporting PC dev and Docker/Cloud Run.
+- **Verification:** `backend` `npm run build` (0 errors) and `npm test` (13/13 passing); all 7 Termux scripts verified with LF line endings.
 
 ## What Works Right Now
-- **Watch App (Aether Watch AI 6-step UI):** Talk → Red Processing Ring → Green Speaking Ring (Gemini MP3 audio on watch speaker + transcript) → `DONE` (`NEW` / `EXIT`) with **zero watch reboots**.
-- **Hands-Free HITL Confirmation:** 2.5s `REVIEW ACTION` delay → pulsing Blue Ring `VOICE READY` (5s in-place voice confirm) + tap buttons (`APPROVE` / `ALWAYS APPROVE` / `CANCEL`) + `STOP MIC` ↔ `OPEN MIC` toggle.
-- **Shared Media Engine:** All pages use `watch-app/utils/media.js` (deferred `stop()`/`release()`, zero double-release, singleton `Player`/`Recorder`). See `CONTEXT.md` & `docs/zepp-os-balance-audio-notes.md` before touching any watch audio code.
-- **Backend & Dashboard:** Live on port `8080` (`npm run dev`), Google Workspace OAuth connected, `/dashboard` shows traces, token/USD cost, and inline TTS audio playback.
+- **On-Phone Android Termux Hosting:** `scripts/termux/setup-termux.sh` installs Node 22 + native `ffmpeg`, skips incompatible `ffmpeg-static` via `--omit=optional`, builds `backend/`, and configures loopback-only `HOST=127.0.0.1`.
+- **Battery-Friendly 1-Tap Controls:** `scripts/termux/install-shortcuts.sh` installs 6 **Termux:Widget** shortcuts (`AI-Start`, `AI-Stop`, `AI-Status`, `AI-Dashboard`, `AI-Logs`, `AI-Update`) that manage `termux-wake-lock` / `termux-wake-unlock`, open `/dashboard?token=...`, and pull updates via `git pull`.
+- **Watch App (Aether Watch AI 6-step UI):** End-to-end hands-free voice workflow + HITL confirmation + shared media engine (`watch-app/utils/media.js`) running smoothly on physical Amazfit Balance.
+- **Documentation:** [docs/android-termux-setup.md](docs/android-termux-setup.md) (temporary public sync — can be made private/local later) and [docs/future-mvp-roadmap.md](docs/future-mvp-roadmap.md) (Google Cloud Run + GCS FUSE).
 
 ## Quick Start for Next Thread
-1. Start backend: `cd backend && npm run dev` (requires `backend/.env`, already configured locally).
-2. Build/sideload watch app: `cd watch-app && zeus preview` (scan QR in Zepp App Developer Mode).
-3. Read `CONTEXT.md` first for Balance hardware rules before editing `watch-app/`.
+1. **On Android (Termux):** Clone/pull `main`, run `bash scripts/termux/setup-termux.sh`, edit `backend/.env`, run `start-assistant.sh`, authorize at `open-dashboard.sh --auth`, and set Zepp App Backend URL to `http://127.0.0.1:8080`.
+2. **On PC:** `cd backend && npm run dev` (or `npm run build && npm test`).
+3. Read `CONTEXT.md` first for Balance `@zos/media` and Android Termux rules before editing code.
 
 ## Known Areas for Next Iteration
-- **UX Polish & Conversational Flow:** Smoother multi-turn follow-ups (optional auto-listen after playback without requiring `NEW`), shorter latency between speech end and audio reply, and cleaner scrolling for longer transcripts on the 480×480 screen.
-- **Voice Activity / Silence Detection:** Current HITL voice confirm uses a fixed 5s window; explore shorter/adaptive capture or clearer visual countdown cues.
-- **Expanded Capabilities:** General web/local Q&A (e.g., nearby restaurants via Google Search grounding), additional Workspace actions, and cloud deployment (`backend/Dockerfile` → Cloud Run) so the assistant works away from home LAN Wi-Fi.
+- **Android Termux Field Test:** Verify end-to-end watch → Zepp Side Service → `127.0.0.1:8080` Termux backend flow on physical Android device and remove private setup guides from the public repo once synced locally.
+- **UX Polish & Conversational Flow:** Smoother multi-turn follow-ups (optional auto-listen after playback without requiring `NEW`) and cleaner scrolling for longer transcripts on the 480×480 screen.
+- **Future MVP Cloud Hosting:** Deploy `backend/Dockerfile` to **Google Cloud Run + GCS FUSE Volume Storage** (or Firestore/Turso) when multi-device or iOS support is needed (see `docs/future-mvp-roadmap.md`).

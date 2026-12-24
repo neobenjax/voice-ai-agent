@@ -40,10 +40,13 @@ Full details in [docs/zepp-os-balance-audio-notes.md](docs/zepp-os-balance-audio
 - **`thought_signature` Preservation:** Gemini 3.5 rejects multi-turn function calls (`400 Function call is missing a thought_signature`) unless you push the exact `response.candidates[0].content` object back into conversation history.
 - **Calendar Timezones:** Always pass the user's explicit numeric UTC offset (e.g., `-05:00`) in the system prompt and normalize ISO timestamps with `normalizeLocalIso()` + `timeZone` in `backend/src/tools/googleWorkspace.ts`.
 - **Logger Redaction:** Keep `SENSITIVE_KEYS` in `backend/src/observability/logger.ts` narrow so `prompt_tokens` / `output_tokens` are not redacted.
-- **SQLite:** Uses Node 22 built-in `node:sqlite` (`DatabaseSync`) — zero native C++ build dependencies on Windows.
+- **SQLite:** Uses Node 22 built-in `node:sqlite` (`DatabaseSync`) — zero native C++ build dependencies on Windows or Android Termux.
+- **Android Termux (Non-Root Local Hosting):** `ffmpeg-static` is an `optionalDependency`; `resolveFfmpegPath()` prefers `FFMPEG_PATH` and native system `ffmpeg` (`pkg install ffmpeg`) on Android/Linux. Set `HOST=127.0.0.1` so the backend is only reachable by the phone's Zepp Side Service (`http://127.0.0.1:8080`) and local browser.
 
 ## 4. Development Commands
-- **Backend:** `cd backend && npm run dev` (port `8080`, dashboard at `http://localhost:8080/dashboard`)
+- **Backend (PC):** `cd backend && npm run dev` (port `8080`, dashboard at `http://localhost:8080/dashboard`)
+- **Backend (Android Termux):** `bash scripts/termux/setup-termux.sh`, `start-assistant.sh`, `stop-assistant.sh`, `update-assistant.sh`, `install-shortcuts.sh` (see [docs/android-termux-setup.md](docs/android-termux-setup.md))
 - **Backend Verification:** `cd backend && npm run build && npm test`
 - **Watch Build & Sideload:** `cd watch-app && zeus build` / `zeus preview`
 - **Google OAuth Setup:** See [docs/google-oauth-setup.md](docs/google-oauth-setup.md)
+- **Future Cloud Roadmap:** See [docs/future-mvp-roadmap.md](docs/future-mvp-roadmap.md) (Google Cloud Run + GCS FUSE)

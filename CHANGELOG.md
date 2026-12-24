@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.3.0] - 2026-12-23
+### Added
+- **Android Termux 24/7 Local Backend Support (Non-Root):**
+  - `HOST` and `FFMPEG_PATH` configuration options in `backend/src/config.ts` & `backend/.env.example` (`HOST=127.0.0.1` for phone-only loopback security; `platform` exposed on `/health`).
+  - Termux lifecycle & battery-management scripts in `scripts/termux/`: `setup-termux.sh`, `start-assistant.sh` (with `termux-wake-lock`), `stop-assistant.sh` (with `termux-wake-unlock`), `status-assistant.sh`, `update-assistant.sh` (`git pull` + rebuild + auto-restart), `open-dashboard.sh` (`--auth` & `/dashboard?token=...`), and `install-shortcuts.sh` (6 one-tap **Termux:Widget** shortcuts + optional `--with-boot`).
+  - [docs/android-termux-setup.md](docs/android-termux-setup.md) — step-by-step non-root Android Termux setup, home-screen widget controls, and Chrome dashboard shortcut guide.
+  - [docs/future-mvp-roadmap.md](docs/future-mvp-roadmap.md) — registers **Google Cloud Run + GCS FUSE Volume Storage** and stateless Firestore/Turso multi-device persistence as Future MVPs.
+- **Unit Tests:** Added 4 unit tests in `backend/src/__tests__/core.test.ts` covering `resolveFfmpegPath()` precedence (explicit override, Android system preference, Windows static fallback) and `HOST`/`FFMPEG_PATH` config loading (`13/13` passing).
+
+### Changed
+- **Android ARM64 `ffmpeg` Compatibility:** Moved `ffmpeg-static` to `optionalDependencies` in `backend/package.json` and updated `resolveFfmpegPath()` in `backend/src/audio/audioPipeline.ts` to prefer `FFMPEG_PATH` and native system `ffmpeg` on Android/Linux before falling back to `ffmpeg-static`.
+
 ## [1.2.0] - 2026-12-23
 ### Added
 - **Aether Watch AI 6-Step Circular UI** (based on Google Stitch *Smartwatch Voice Assistant Journey*):

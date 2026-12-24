@@ -4,6 +4,7 @@ import path from 'path';
 dotenv.config();
 
 export interface AppConfig {
+  host: string;
   port: number;
   nodeEnv: string;
   appAuthToken: string;
@@ -11,6 +12,7 @@ export interface AppConfig {
   dataDir: string;
   logDir: string;
   logLevel: 'debug' | 'info' | 'warn' | 'error';
+  ffmpegPath: string;
   geminiApiKey: string;
   geminiModel: string;
   geminiTtsModel: string;
@@ -42,6 +44,7 @@ function parseBool(val: string | undefined, fallback: boolean): boolean {
 export function loadConfig(): AppConfig {
   const cwd = process.cwd();
   return {
+    host: (process.env.HOST || '0.0.0.0').trim() || '0.0.0.0',
     port: parseNumber(process.env.PORT, 8080),
     nodeEnv: process.env.NODE_ENV || 'development',
     appAuthToken: process.env.APP_AUTH_TOKEN || 'dev-token-change-me',
@@ -49,6 +52,7 @@ export function loadConfig(): AppConfig {
     dataDir: path.resolve(cwd, process.env.DATA_DIR || './data'),
     logDir: path.resolve(cwd, process.env.LOG_DIR || './logs'),
     logLevel: (process.env.LOG_LEVEL as AppConfig['logLevel']) || 'info',
+    ffmpegPath: (process.env.FFMPEG_PATH || '').trim(),
     geminiApiKey: process.env.GEMINI_API_KEY || '',
     geminiModel: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
     geminiTtsModel: process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-lite-tts',

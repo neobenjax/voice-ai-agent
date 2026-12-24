@@ -67,6 +67,7 @@ export function createServer() {
   app.get('/health', (_req, res) => {
     res.json({
       status: 'ok',
+      platform: process.platform,
       model: config.geminiModel,
       ttsModel: config.geminiTtsModel,
       googleAuthorized: oauth.isAuthorized(),
@@ -84,9 +85,11 @@ export function createServer() {
 
 if (require.main === module) {
   const { app, config, logger, store } = createServer();
-  const server = app.listen(config.port, () => {
+  const server = app.listen(config.port, config.host, () => {
     logger.info('Amazfit AI Assistant backend started', {
+      host: config.host,
       port: config.port,
+      platform: process.platform,
       model: config.geminiModel,
       tts_model: config.geminiTtsModel,
       daily_budget_usd: config.dailyBudgetUsd,
