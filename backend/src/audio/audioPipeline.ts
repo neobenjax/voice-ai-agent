@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { execFile } from 'child_process';
+import { execFile, execFileSync } from 'child_process';
 import { promisify } from 'util';
 import { GoogleGenAI } from '@google/genai';
 import { AppConfig } from '../config';
@@ -11,7 +11,23 @@ import { wrapZeppOpusToOgg } from './zeppOpusToOgg';
 
 const execFileAsync = promisify(execFile);
 
-function resolveFfmpegPath(): string {
+export interface ResolveFfmpegOptions {
+  explicitPath?: string;
+  platform?: NodeJS.Platform;
+  hasSystemFfmpeg?: () => boolean;
+  loadStaticFfmpeg?: () => string | null;
+}
+
+function defaultHasSystemFfmpeg(): boolean {
+  try {
+    execFileSync('ffmpeg', ['-version'], { stdio: 'ignore', timeout: 3000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function defaultLoadStaticFfmpeg(): string | null {
   try {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const staticPath = require('ffmpeg-static') as string | null;
@@ -19,8 +35,41 @@ function resolveFfmpegPath(): string {
       return staticPath;
     }
   } catch {
-    // Fallback to system ffmpeg on PATH
+    // Optional dependency may be skipped on platforms like Android Termux
   }
+  return null;
+}
+
+/**
+ * Resolves the ffmpeg binary to use for audio transcoding.
+ * Priority:
+ *  1. Explicit FFMPEG_PATH env override
+ *  2. System `ffmpeg` on PATH (always preferred on Android/Termux and Docker)
+ *  3. Optional `ffmpeg-static` binary (Windows/macOS dev convenience)
+ *  4. Fallback to 'ffmpeg'
+ */
+export function resolveFfmpegPath(options: ResolveFfmpegOptions = {}): string {
+  const explicit = (options.explicitPath ?? process.env.FFMPEG_PATH ?? '').trim();
+  if (explicit) {
+    return explicit;
+  }
+
+  const platform = options.platform ?? process.platform;
+  if (platform === 'android') {
+    return 'ffmpeg';
+  }
+
+  const hasSystem = options.hasSystemFfmpeg ?? defaultHasSystemFfmpeg;
+  if (hasSystem()) {
+    return 'ffmpeg';
+  }
+
+  const loadStatic = options.loadStaticFfmpeg ?? defaultLoadStaticFfmpeg;
+  const staticPath = loadStatic();
+  if (staticPath) {
+    return staticPath;
+  }
+
   return 'ffmpeg';
 }
 
@@ -43,7 +92,8 @@ export class AudioPipeline {
   ) {
     this.audioCacheDir = path.join(this.config.dataDir, 'audio-cache');
     fs.mkdirSync(this.audioCacheDir, { recursive: true });
-    this.ffmpegBin = resolveFfmpegPath();
+    this.ffmpegBin = resolveFfmpegPath({ explicitPath: this.config.ffmpegPath });
+    this.logger.debug('AudioPipeline initialized', { ffmpeg_bin: this.ffmpegBin });
   }
 
   /**

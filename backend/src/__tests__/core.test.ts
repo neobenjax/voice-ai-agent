@@ -5,13 +5,15 @@ import { AppStore } from '../db/store';
 import { Logger } from '../observability/logger';
 import { UsageTracker } from '../observability/usageTracker';
 import { HitlEngine } from '../agent/hitlEngine';
-import { AppConfig } from '../config';
+import { AppConfig, loadConfig } from '../config';
+import { resolveFfmpegPath } from '../audio/audioPipeline';
 import { wrapZeppOpusToOgg } from '../audio/zeppOpusToOgg';
 import { createDashboardRoute, createUsageRoutes } from '../routes/usageRoutes';
 import { createHitlRoutes } from '../routes/hitlRoutes';
 
 function makeTestConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
+    host: '127.0.0.1',
     port: 8080,
     nodeEnv: 'test',
     appAuthToken: 'test-token',
@@ -19,6 +21,7 @@ function makeTestConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     dataDir: '.',
     logDir: '.',
     logLevel: 'error',
+    ffmpegPath: '',
     geminiApiKey: 'test-key',
     geminiModel: 'gemini-3.5-flash-lite',
     geminiTtsModel: 'gemini-3.8-flash-lite-tts',
@@ -292,5 +295,59 @@ describe('Dashboard Improvements — HITL Rule Revocation & Trace Filtering', ()
     expect(html).toContain('<option value="today" selected>Today</option>');
     expect(html).toContain('id="trace-limit-filter"');
     expect(html).toContain('id="trace-date-input"');
+  });
+});
+
+describe('Android Termux Compatibility — ffmpeg & host config', () => {
+  it('prefers explicit FFMPEG_PATH over everything else', () => {
+    const bin = resolveFfmpegPath({
+      explicitPath: '/data/data/com.termux/files/usr/bin/ffmpeg',
+      platform: 'android',
+      hasSystemFfmpeg: () => true,
+      loadStaticFfmpeg: () => '/fake/static/ffmpeg',
+    });
+    expect(bin).toBe('/data/data/com.termux/files/usr/bin/ffmpeg');
+  });
+
+  it('uses system ffmpeg on Android without loading ffmpeg-static', () => {
+    let staticCalled = false;
+    const bin = resolveFfmpegPath({
+      explicitPath: '',
+      platform: 'android',
+      hasSystemFfmpeg: () => false,
+      loadStaticFfmpeg: () => {
+        staticCalled = true;
+        return '/fake/static/ffmpeg';
+      },
+    });
+    expect(bin).toBe('ffmpeg');
+    expect(staticCalled).toBe(false);
+  });
+
+  it('falls back to ffmpeg-static on non-Android when system ffmpeg is absent', () => {
+    const bin = resolveFfmpegPath({
+      explicitPath: '',
+      platform: 'win32',
+      hasSystemFfmpeg: () => false,
+      loadStaticFfmpeg: () => 'C:\\fake\\ffmpeg.exe',
+    });
+    expect(bin).toBe('C:\\fake\\ffmpeg.exe');
+  });
+
+  it('loads HOST and FFMPEG_PATH from environment variables', () => {
+    const prevHost = process.env.HOST;
+    const prevFfmpeg = process.env.FFMPEG_PATH;
+    try {
+      process.env.HOST = '127.0.0.1';
+      process.env.FFMPEG_PATH = '/usr/bin/ffmpeg';
+      const cfg = loadConfig();
+      expect(cfg.host).toBe('127.0.0.1');
+      expect(cfg.ffmpegPath).toBe('/usr/bin/ffmpeg');
+    } finally {
+      if (prevHost === undefined) delete process.env.HOST;
+      else process.env.HOST = prevHost;
+      if (prevFfmpeg === undefined) delete process.env.FFMPEG_PATH;
+      else process.env.FFMPEG_PATH = prevFfmpeg;
+    }
   });
 });
