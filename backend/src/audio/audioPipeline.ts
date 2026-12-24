@@ -7,7 +7,7 @@ import { GoogleGenAI } from '@google/genai';
 import { AppConfig } from '../config';
 import { Logger } from '../observability/logger';
 import { UsageTracker } from '../observability/usageTracker';
-import { wrapZeppOpusToOgg } from './zeppOpusToOgg';
+import { wrapZeppOpusToOgg, extractOggToZeppOpus } from './zeppOpusToOgg';
 
 const execFileAsync = promisify(execFile);
 
@@ -238,8 +238,8 @@ export class AudioPipeline {
         filePath: mp3Path,
         mimeType: 'audio/mpeg',
         sizeBytes: mp3Buffer.length,
-        // Cap inline BLE audio at 64 KB (~16s of 32kbps speech) to keep watch QuickJS RAM safe
-        audioBase64: mp3Buffer.length <= 64 * 1024 ? mp3Buffer.toString('base64') : '',
+        // Cap inline BLE MP3 at 96 KB (~12s of 64kbps speech)
+        audioBase64: mp3Buffer.length <= 96 * 1024 ? mp3Buffer.toString('base64') : '',
       };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -261,6 +261,81 @@ export class AudioPipeline {
     }
   }
 
+  /**
+   * Encodes Gemini TTS audio to 16kHz mono Ogg/Opus via FFmpeg, then unwraps into
+   * Zepp OS native `opus_demo` framing so Amazfit Balance plays it natively without MP3 crashes.
+   */
+  private async transcodeToZeppOpus(
+    rawAudio: Buffer,
+    rawMime: string,
+    basePath: string
+  ): Promise<Buffer | null> {
+    const tempIn = `${basePath}.opus.raw`;
+    const tempOgg = `${basePath}.ogg`;
+    fs.writeFileSync(tempIn, rawAudio);
+    try {
+      const isPcm = /L16|pcm/i.test(rawMime);
+      const rateMatch = /rate=(\d+)/i.exec(rawMime);
+      const sampleRate = rateMatch ? rateMatch[1] : '24000';
+
+      const args = isPcm
+        ? [
+            '-y',
+            '-f',
+            's16le',
+            '-ar',
+            sampleRate,
+            '-ac',
+            '1',
+            '-i',
+            tempIn,
+            '-c:a',
+            'libopus',
+            '-ar',
+            '16000',
+            '-ac',
+            '1',
+            '-b:a',
+            '16k',
+            '-frame_duration',
+            '20',
+            '-application',
+            'voip',
+            tempOgg,
+          ]
+        : [
+            '-y',
+            '-i',
+            tempIn,
+            '-c:a',
+            'libopus',
+            '-ar',
+            '16000',
+            '-ac',
+            '1',
+            '-b:a',
+            '16k',
+            '-frame_duration',
+            '20',
+            '-application',
+            'voip',
+            tempOgg,
+          ];
+
+      await execFileAsync(this.ffmpegBin, args);
+      const oggBuf = fs.readFileSync(tempOgg);
+      return extractOggToZeppOpus(oggBuf);
+    } catch (err) {
+      this.logger.warn('Failed to transcode TTS to Zepp Opus', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return null;
+    } finally {
+      this.safeUnlink(tempIn);
+      this.safeUnlink(tempOgg);
+    }
+  }
+
   private async transcodeToCompactMp3(
     rawAudio: Buffer,
     rawMime: string,
@@ -273,8 +348,8 @@ export class AudioPipeline {
       const rateMatch = /rate=(\d+)/i.exec(rawMime);
       const sampleRate = rateMatch ? rateMatch[1] : '24000';
 
-      // Encode as standard MPEG-1 Layer III (44.1kHz mono, 32kbps CBR, no VBR Xing header)
-      // ~4 KB/sec for fast BLE transfer and safe Zepp OS hardware MP3 decoding.
+      // Encode as standard MPEG-1 Layer III (44.1kHz mono, 64kbps CBR, no VBR Xing header)
+      // with 200ms trailing silence pad for clean EOF in Zepp OS RTOS hardware MP3 decoders.
       const args = isPcm
         ? [
             '-y',
@@ -286,12 +361,14 @@ export class AudioPipeline {
             '1',
             '-i',
             tempIn,
+            '-af',
+            'apad=pad_dur=0.2',
             '-ar',
             '44100',
             '-ac',
             '1',
             '-b:a',
-            '32k',
+            '64k',
             '-write_xing',
             '0',
             mp3OutPath,
@@ -300,12 +377,14 @@ export class AudioPipeline {
             '-y',
             '-i',
             tempIn,
+            '-af',
+            'apad=pad_dur=0.2',
             '-ar',
             '44100',
             '-ac',
             '1',
             '-b:a',
-            '32k',
+            '64k',
             '-write_xing',
             '0',
             mp3OutPath,

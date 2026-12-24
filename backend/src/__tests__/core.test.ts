@@ -7,7 +7,7 @@ import { UsageTracker } from '../observability/usageTracker';
 import { HitlEngine } from '../agent/hitlEngine';
 import { AppConfig, loadConfig } from '../config';
 import { resolveFfmpegPath } from '../audio/audioPipeline';
-import { wrapZeppOpusToOgg } from '../audio/zeppOpusToOgg';
+import { wrapZeppOpusToOgg, extractOggToZeppOpus } from '../audio/zeppOpusToOgg';
 import { createDashboardRoute, createUsageRoutes } from '../routes/usageRoutes';
 import { createHitlRoutes } from '../routes/hitlRoutes';
 
@@ -177,6 +177,12 @@ describe('Zepp OS opus_demo to Ogg/Opus wrapper', () => {
     expect(ogg!.subarray(0, 4).toString('ascii')).toBe('OggS');
     expect(ogg!.includes(Buffer.from('OpusHead'))).toBe(true);
     expect(ogg!.includes(Buffer.from('OpusTags'))).toBe(true);
+
+    // Round-trip back to Zepp OS native opus_demo format for watch speaker playback
+    const roundTrip = extractOggToZeppOpus(ogg!);
+    expect(roundTrip).not.toBeNull();
+    expect(roundTrip!.readUInt32BE(0)).toBe(fakeOpusPacket.length);
+    expect(roundTrip!.subarray(8, 8 + fakeOpusPacket.length).equals(fakeOpusPacket)).toBe(true);
   });
 });
 
