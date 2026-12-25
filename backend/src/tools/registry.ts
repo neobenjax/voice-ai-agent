@@ -51,6 +51,60 @@ export const TOOL_SPECS: ToolSpec[] = [
     },
     summarize: (a) => `Convert ${a.value} ${a.fromUnit} to ${a.toUnit}`,
   },
+  {
+    name: 'smart_translate',
+    riskLevel: 'read',
+    allowAlwaysApprove: true,
+    autoApprove: true,
+    cacheNamespace: 'smart_translate',
+    cacheable: true,
+    cacheTtlSec: 60 * 60 * 24 * 30, // 30 days
+    declaration: {
+      name: 'smart_translate',
+      description:
+        'Translate phrases, explain regional slang/idioms, or check grammar/naturalness across English (en-CA default), Spanish (es-MX default), Quebec French (fr-CA default), France French (fr-FR), Chinese (zh-CN), Japanese (ja-JP), and Arabic (ar-SA). Uses local phrasebook & free translation first before AI. Always use this for translation, slang meaning, or phrasing checks.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          text: {
+            type: Type.STRING,
+            description: 'The phrase, expression, or sentence to translate, explain, or check.',
+          },
+          targetLang: {
+            type: Type.STRING,
+            description:
+              'Target language/locale (e.g., es-MX, fr-CA, fr-FR, en-CA, zh-CN, ja-JP, ar-SA). Defaults to fr-CA for French and es-MX for Spanish.',
+          },
+          sourceLang: {
+            type: Type.STRING,
+            description: 'Optional source language/locale of text.',
+          },
+          responseLang: {
+            type: Type.STRING,
+            description: 'Locale to speak/write the explanation in (match the language the user asked in, e.g., es-MX or en-CA).',
+          },
+          mode: {
+            type: Type.STRING,
+            description: 'One of: translate, meaning, grammar_check, pronunciation.',
+          },
+          intendedMeaning: {
+            type: Type.STRING,
+            description: 'For grammar_check: what the user is trying to express (e.g., "qué tan alto soy?").',
+          },
+          regionOrContext: {
+            type: Type.STRING,
+            description: 'Optional regional context (e.g., "Canadian slang", "Quebec French", "Mexican Spanish").',
+          },
+          register: {
+            type: Type.STRING,
+            description: 'Optional tone: casual, polite, formal, or slang.',
+          },
+        },
+        required: ['text'],
+      },
+    },
+    summarize: (a) => `Translate/check "${a.text}"${a.targetLang ? ` (${a.targetLang})` : ''}`,
+  },
 
   // --- Web Search (Budget-Conscious Watch Summary) ---
   {

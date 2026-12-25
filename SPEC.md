@@ -24,13 +24,14 @@ Designed for 480×480 circular AMOLED (`watch-app/utils/theme.js`):
 - `watch-app/setting/index.js` — Zepp App settings UI (Backend URL, Auth Token, Auto-Play Audio, Auto-Listen).
 
 ## 4. Backend Architecture (`backend/`)
-- **Runtime:** Node.js 22+ (`>=22.0.0`), TypeScript, Express, built-in `node:sqlite` (`DatabaseSync`), `@google/genai`, `@modelcontextprotocol/sdk`, `googleapis`, optional `ffmpeg-static` (system `ffmpeg` on Android Termux/Linux), `zod`.
-- **Models:**
+- **Runtime:** Node.js 22+ (`>=22.0.0`), TypeScript, Express, built-in `node:sqlite` (`DatabaseSync`), `@google/genai`, `@modelcontextprotocol/sdk`, `googleapis`, `msedge-tts` (pure-JS), optional `ffmpeg-static` (system `ffmpeg` on Android Termux/Linux), `zod`.
+- **Models & TTS Cascade:**
   - Chat / Tool Calling & Search Grounding: `gemini-3.5-flash-lite` (configurable via `GEMINI_MODEL`)
-  - Speech Synthesis (TTS): `gemini-3.8-flash-lite-tts` (configurable via `GEMINI_TTS_MODEL`, voice `Kore`)
+  - Primary Speech Synthesis (TTS): Free pure-JS Microsoft Edge Neural TTS (`TTS_PROVIDER=auto`, `$0.00`, logged as `free_tts`) with native voices for `fr-CA` (Quebec French default), `fr-FR`, `es-MX` (Mexican Spanish default), `es-ES`, `en-CA` (Canadian English default), `en-US`, `zh-CN`, `ja-JP`, `ar-SA`.
+  - Fallback Speech Synthesis (TTS): `gemini-3.8-flash-lite-tts` (configurable via `GEMINI_TTS_MODEL`, voice `Kore`), strictly gated by Gemini budget caps — only paid provider allowed.
 - **Audio & Watch Output Pipeline (`backend/src/audio/`, `backend/src/utils/timeAndText.ts`):**
   - Inbound: Zepp `opus_demo` → Ogg/Opus (`zeppOpusToOgg.ts`) → 16 kHz mono WAV for Gemini (15s FFmpeg timeout).
-  - Outbound: Watch display text capped at `MAX_WATCH_REPLY_CHARS` (default `500`), TTS input capped at `MAX_TTS_CHARS` (default `260`) → Gemini TTS PCM → 44.1 kHz mono CBR MP3 at `TTS_BITRATE` (default `48k`, `-write_xing 0`, 200ms silent tail pad) returned as `audioBase64` (<= 96 KB inline BLE cap) + served at `/api/audio/:id`.
+  - Outbound: Watch display text capped at `MAX_WATCH_REPLY_CHARS` (default `500`), TTS input capped at `MAX_TTS_CHARS` (default `260`) → single-voice or bilingual `speechSegments` stitched with 220ms inter-segment pause via FFmpeg → 44.1 kHz mono CBR MP3 at `TTS_BITRATE` (default `48k`, `-write_xing 0`, 200ms silent tail pad) returned as `audioBase64` (<= 96 KB inline BLE cap) + served at `/api/audio/:id`.
 - **Built-in Tools (`backend/src/tools/`):**
   - **Calendar:** `calendar_list_events`, `calendar_create_event`, `calendar_update_event`, `calendar_delete_event`
   - **Gmail:** `gmail_summarize_inbox`, `gmail_search_messages`, `gmail_get_message`, `gmail_create_draft`, `gmail_send_email`
@@ -39,14 +40,15 @@ Designed for 480×480 circular AMOLED (`watch-app/utils/theme.js`):
   - **Drive-Backed Central Hub Tracker:** `tracker_list_items`, `tracker_add_item`, `tracker_update_item` (auto-provisions `AI Assistant/AI Assistant Tracker` Sheet with `Reminders`, `Todos`, `Tracking` tabs; server-side filtered compact reads)
   - **Web Search (`webSearch.ts`):** `web_search` using Gemini Google Search grounding (`maxOutputTokens: 220`, `thinkingBudget: 0`, watch-concise summaries)
   - **Deterministic Unit Converter (`unitConverter.ts`):** `convert_units` (auto-approved pure local math + \$0.00 fast-path for direct conversion queries; never calls `web_search`)
+  - **Smart Translation & Language Coach (`smartTranslate.ts`):** `smart_translate` (auto-approved 3-tier cost-first cascade: 1. Local offline phrasebook/slang/grammar table + 30-day SQLite cache → 2. Free keyless MyMemory HTTP MT → 3. Budget-gated lean Gemini Flash-Lite JSON call; defaults `fr-CA`, `es-MX`, `en-CA`; supports text fast-path and Turn-2 voice short-circuit; pronunciation coaching handled directly via multimodal audio in `geminiAgent.ts`)
 - **MCP Connectivity (`backend/src/tools/mcpManager.ts`, `toolRouter.ts`):**
   - Connects external MCP servers configured in `MCP_CONFIG_PATH` (`streamable-http`, `sse`, or opt-in `stdio` capped by `MCP_MAX_STDIO_SERVERS`).
   - Namespaces discovered tools (`mcp__<server>__<tool>`), normalizes JSON Schemas for Gemini, enforces default-safe HITL (`write_high_risk`, `allowAlwaysApprove: false` unless overridden), and strips backend secrets from `stdio` child environments.
 - **SQLite Caching (`backend/src/db/store.ts`):**
-  - `response_cache` table caches session-scoped read query answers and cacheable tool results (`calendar`, `gmail`, `drive`, `tracker`, `web_search`, `unit_convert`, `mcp:*`) with automatic namespace invalidation on writes and `$0.00` `cache_hit` tracking.
+  - `response_cache` table caches session-scoped read query answers and cacheable tool results (`calendar`, `gmail`, `drive`, `tracker`, `web_search`, `unit_convert`, `smart_translate`, `mcp:*`) with automatic namespace invalidation on writes and `$0.00` `cache_hit` tracking.
   - `app_meta` table caches Drive Tracker folder/sheet IDs to avoid redundant Drive lookups.
 - **HITL Policy Engine (`backend/src/agent/hitlEngine.ts`):**
-  - Every tool action is gated by HITL unless pure local math (`convert_units`) or previously granted **Always Approve** (`hitl_rules` table).
+  - Every tool action is gated by HITL unless pure local/read-only auto-approved (`convert_units`, `smart_translate`) or previously granted **Always Approve** (`hitl_rules` table).
   - Pre-batch HITL checks prevent partial write execution on parallel tool calls.
   - Hard-coded `allowAlwaysApprove: false` safeguard for destructive/irreversible actions (`gmail_send_email`, `calendar_delete_event`, and untrusted MCP tools).
   - Fail-closed exact-token voice confirmation classifier (`parseVoiceHitlIntent` / `handleVoiceHitlResponse`).

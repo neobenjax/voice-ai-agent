@@ -6,6 +6,8 @@ import { UsageTracker } from '../observability/usageTracker';
 import { getGeminiFunctionDeclarations, TOOL_SPEC_MAP } from '../tools/registry';
 import { ToolExecutor, ToolRegistryProvider } from '../tools/toolRouter';
 import { tryParseDirectConversionQuery } from '../tools/unitConverter';
+import { SmartTranslateService, tryParseDirectTranslationQuery } from '../tools/smartTranslate';
+import { SpeechSegment } from '../audio/edgeTts';
 import {
   formatLocalTimeContext,
   formatWatchReply,
@@ -42,6 +44,7 @@ export interface AgentTurnResponse {
   sessionId: string;
   status: 'completed' | 'needs_confirmation' | 'budget_blocked' | 'error';
   replyText: string;
+  speechSegments?: SpeechSegment[];
   cached?: boolean;
   pendingAction?: {
     actionId: string;
@@ -54,8 +57,10 @@ export interface AgentTurnResponse {
 
 const SYSTEM_INSTRUCTION = `You are a concise, helpful personal AI voice assistant running on the user's Amazfit Balance smartwatch.
 - Keep spoken/displayed replies crisp and watch-friendly (1-3 short sentences, plain text, no long lists unless asked).
-- You have tools for Google Calendar, Gmail, Drive, Docs, Sheets, Slides, a central Drive Tracker (Reminders, Todos, Tracking), live Web Search, deterministic Unit Conversion, and connected MCP tools.
+- You have tools for Google Calendar, Gmail, Drive, Docs, Sheets, Slides, a central Drive Tracker (Reminders, Todos, Tracking), live Web Search, deterministic Unit Conversion, Smart Translation, and connected MCP tools.
 - For ANY measurement or unit conversion (feet to cm, pounds to kg, Fahrenheit to Celsius, etc.), ALWAYS call convert_units — NEVER use web_search.
+- For translations, regional slang/idiom meanings, or phrasing/grammar checks, ALWAYS call smart_translate (defaults: Quebec French fr-CA for French, Mexican Spanish es-MX for Spanish, Canadian English en-CA for English; also supports fr-FR, zh-CN, ja-JP, ar-SA).
+- If the user asks you to evaluate or correct their spoken pronunciation in a voice recording, listen directly to their audio and reply in 1-2 short, encouraging sentences with the phonetic tip and correct phrasing.
 - Use web_search only for live or general web facts, and summarize the result in 1-2 short watch-friendly sentences.
 - For reminders, todo lists, or habit/expense tracking, use the tracker_* tools (which save everything to the user's central Google Drive Tracker spreadsheet).
 - When modifying a Drive file, Doc, Sheet, or Slides presentation, search Google Drive first if you do not already know its file ID.
@@ -103,7 +108,8 @@ export class GeminiAgentHarness {
     private usageTracker: UsageTracker,
     private logger: Logger,
     private registry?: ToolRegistryProvider,
-    injectedLlmClient?: LlmClient
+    injectedLlmClient?: LlmClient,
+    private smartTranslate?: SmartTranslateService
   ) {
     if (injectedLlmClient) {
       this.llmClient = injectedLlmClient;
@@ -156,6 +162,32 @@ export class GeminiAgentHarness {
           replyText,
           cached: true,
         };
+      }
+
+      // 1b. Fast-path smart translation for text turns (Local phrasebook/cache -> Free MT -> Lean Gemini)
+      if (this.smartTranslate) {
+        const directTranslation = tryParseDirectTranslationQuery(trimmedText, {
+          defaultFrench: this.config.translateDefaultFrench,
+          defaultSpanish: this.config.translateDefaultSpanish,
+          defaultEnglish: this.config.translateDefaultEnglish,
+        });
+        if (directTranslation) {
+          const translated = await this.smartTranslate.handle(directTranslation, {
+            traceId: params.traceId,
+            sessionId,
+          });
+          const replyText = formatWatchReply(translated.replyText, this.config.maxWatchReplyChars);
+          this.store.addMessage(sessionId, 'user', trimmedText);
+          this.store.addMessage(sessionId, 'model', replyText);
+          return {
+            traceId: params.traceId,
+            sessionId,
+            status: 'completed',
+            replyText,
+            speechSegments: translated.speechSegments,
+            cached: translated.sourceTier === 'local_phrasebook' || translated.sourceTier === 'sqlite_cache',
+          };
+        }
       }
 
       // 2. Session-scoped SQLite query cache for repeated identical read questions
@@ -522,6 +554,7 @@ Listen to the user's short voice reply and respond with ONLY one of these exact 
           // All calls in this batch are auto-approved -> execute all and return all responses
           const functionResponseParts: Part[] = [];
           const modelCallParts: Part[] = [];
+          let directReturnResult: { replyText: string; speechSegments?: SpeechSegment[]; cached?: boolean } | null = null;
 
           for (const call of functionCalls) {
             const toolName = call.name || '';
@@ -537,6 +570,19 @@ Listen to the user's short voice reply and respond with ONLY one of these exact 
             });
             if ('error' in toolResult) {
               hadToolError = true;
+            } else if (
+              functionCalls.length === 1 &&
+              toolResult.directReturn === true &&
+              typeof toolResult.replyText === 'string' &&
+              toolResult.replyText.trim()
+            ) {
+              directReturnResult = {
+                replyText: formatWatchReply(toolResult.replyText, this.config.maxWatchReplyChars),
+                speechSegments: Array.isArray(toolResult.speechSegments)
+                  ? (toolResult.speechSegments as SpeechSegment[])
+                  : undefined,
+                cached: Boolean(toolResult._cached || toolResult.sourceTier === 'local_phrasebook' || toolResult.sourceTier === 'sqlite_cache'),
+              };
             }
             this.store.addMessage(
               params.sessionId,
@@ -547,6 +593,19 @@ Listen to the user's short voice reply and respond with ONLY one of these exact 
             functionResponseParts.push({
               functionResponse: { name: toolName, response: toolResult },
             });
+          }
+
+          // Direct-return short-circuit (e.g. smart_translate): avoids a redundant Turn-2 LLM call
+          if (directReturnResult) {
+            this.store.addMessage(params.sessionId, 'model', directReturnResult.replyText);
+            return {
+              traceId: params.traceId,
+              sessionId: params.sessionId,
+              status: 'completed',
+              replyText: directReturnResult.replyText,
+              speechSegments: directReturnResult.speechSegments,
+              cached: directReturnResult.cached,
+            };
           }
 
           const modelContent = response.candidates?.[0]?.content;

@@ -39,6 +39,12 @@ export interface AppConfig {
   driveTrackerSheetName: string;
   mcpConfigPath: string;
   mcpMaxStdioServers: number;
+  ttsProvider: 'auto' | 'edge' | 'gemini';
+  translateDefaultFrench: string;
+  translateDefaultSpanish: string;
+  translateDefaultEnglish: string;
+  translateCacheTtlSec: number;
+  translateFreeApiEnabled: boolean;
 }
 
 function parseNumber(val: string | undefined, fallback: number): number {
@@ -49,6 +55,14 @@ function parseNumber(val: string | undefined, fallback: number): number {
 function parseBool(val: string | undefined, fallback: boolean): boolean {
   if (val === undefined) return fallback;
   return val.toLowerCase() === 'true' || val === '1';
+}
+
+function parseTtsProvider(val: string | undefined): 'auto' | 'edge' | 'gemini' {
+  const norm = (val || '').trim().toLowerCase();
+  if (norm === 'edge' || norm === 'gemini' || norm === 'auto') {
+    return norm;
+  }
+  return 'auto';
 }
 
 export function loadConfig(): AppConfig {
@@ -90,5 +104,11 @@ export function loadConfig(): AppConfig {
     driveTrackerSheetName: (process.env.DRIVE_TRACKER_SHEET_NAME || 'AI Assistant Tracker').trim() || 'AI Assistant Tracker',
     mcpConfigPath: (process.env.MCP_CONFIG_PATH || '').trim(),
     mcpMaxStdioServers: parseNumber(process.env.MCP_MAX_STDIO_SERVERS, defaultMaxStdio),
+    ttsProvider: parseTtsProvider(process.env.TTS_PROVIDER),
+    translateDefaultFrench: (process.env.TRANSLATE_DEFAULT_FRENCH || 'fr-CA').trim() || 'fr-CA',
+    translateDefaultSpanish: (process.env.TRANSLATE_DEFAULT_SPANISH || 'es-MX').trim() || 'es-MX',
+    translateDefaultEnglish: (process.env.TRANSLATE_DEFAULT_ENGLISH || 'en-CA').trim() || 'en-CA',
+    translateCacheTtlSec: parseNumber(process.env.TRANSLATE_CACHE_TTL_SEC, 60 * 60 * 24 * 30),
+    translateFreeApiEnabled: parseBool(process.env.TRANSLATE_FREE_API_ENABLED, true),
   };
 }
