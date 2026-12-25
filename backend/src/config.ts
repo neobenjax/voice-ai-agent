@@ -40,6 +40,9 @@ export interface AppConfig {
   mcpConfigPath: string;
   mcpMaxStdioServers: number;
   ttsProvider: 'auto' | 'edge' | 'gemini';
+  sttProvider: 'auto' | 'whisper_cli' | 'gemini_lite' | 'off';
+  whisperCliPath: string;
+  whisperModelPath: string;
   translateDefaultFrench: string;
   translateDefaultSpanish: string;
   translateDefaultEnglish: string;
@@ -60,6 +63,14 @@ function parseBool(val: string | undefined, fallback: boolean): boolean {
 function parseTtsProvider(val: string | undefined): 'auto' | 'edge' | 'gemini' {
   const norm = (val || '').trim().toLowerCase();
   if (norm === 'edge' || norm === 'gemini' || norm === 'auto') {
+    return norm;
+  }
+  return 'auto';
+}
+
+function parseSttProvider(val: string | undefined): 'auto' | 'whisper_cli' | 'gemini_lite' | 'off' {
+  const norm = (val || '').trim().toLowerCase();
+  if (norm === 'auto' || norm === 'whisper_cli' || norm === 'gemini_lite' || norm === 'off') {
     return norm;
   }
   return 'auto';
@@ -105,6 +116,9 @@ export function loadConfig(): AppConfig {
     mcpConfigPath: (process.env.MCP_CONFIG_PATH || '').trim(),
     mcpMaxStdioServers: parseNumber(process.env.MCP_MAX_STDIO_SERVERS, defaultMaxStdio),
     ttsProvider: parseTtsProvider(process.env.TTS_PROVIDER),
+    sttProvider: parseSttProvider(process.env.STT_PROVIDER),
+    whisperCliPath: (process.env.WHISPER_CLI_PATH || '').trim(),
+    whisperModelPath: (process.env.WHISPER_MODEL_PATH || '').trim(),
     translateDefaultFrench: (process.env.TRANSLATE_DEFAULT_FRENCH || 'fr-CA').trim() || 'fr-CA',
     translateDefaultSpanish: (process.env.TRANSLATE_DEFAULT_SPANISH || 'es-MX').trim() || 'es-MX',
     translateDefaultEnglish: (process.env.TRANSLATE_DEFAULT_ENGLISH || 'en-CA').trim() || 'en-CA',

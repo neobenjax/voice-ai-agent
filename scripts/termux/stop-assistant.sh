@@ -27,7 +27,17 @@ if [ -f "$PID_FILE" ]; then
   fi
   rm -f "$PID_FILE"
 else
-  echo "AI Assistant backend is not running (no PID file)."
+  echo "No PID file found; checking for any running backend process..."
+fi
+
+if command -v pgrep >/dev/null 2>&1 && pgrep -f "node dist/index.js" >/dev/null 2>&1; then
+  echo "Stopping stray AI Assistant backend process..."
+  pkill -TERM -f "node dist/index.js" 2>/dev/null || true
+  sleep 1
+  if pgrep -f "node dist/index.js" >/dev/null 2>&1; then
+    pkill -KILL -f "node dist/index.js" 2>/dev/null || true
+  fi
+  echo "Stray backend process stopped."
 fi
 
 if command -v termux-wake-unlock >/dev/null 2>&1; then

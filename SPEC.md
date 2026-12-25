@@ -30,7 +30,7 @@ Designed for 480×480 circular AMOLED (`watch-app/utils/theme.js`):
   - Primary Speech Synthesis (TTS): Free pure-JS Microsoft Edge Neural TTS (`TTS_PROVIDER=auto`, `$0.00`, logged as `free_tts`) with native voices for `fr-CA` (Quebec French default), `fr-FR`, `es-MX` (Mexican Spanish default), `es-ES`, `en-CA` (Canadian English default), `en-US`, `zh-CN`, `ja-JP`, `ar-SA`.
   - Fallback Speech Synthesis (TTS): `gemini-3.8-flash-lite-tts` (configurable via `GEMINI_TTS_MODEL`, voice `Kore`), strictly gated by Gemini budget caps — only paid provider allowed.
 - **Audio & Watch Output Pipeline (`backend/src/audio/`, `backend/src/utils/timeAndText.ts`):**
-  - Inbound: Zepp `opus_demo` → Ogg/Opus (`zeppOpusToOgg.ts`) → 16 kHz mono WAV for Gemini (15s FFmpeg timeout).
+  - Inbound: Zepp `opus_demo` → Ogg/Opus (`zeppOpusToOgg.ts`) → 16 kHz mono WAV → optional cost-first `SttService` (`STT_PROVIDER=auto`: local offline `whisper-cli` `$0.00` → schema-free lean Gemini STT ~150 tokens) so voice turns hit `$0.00` fast-paths (`smart_translate`, `convert_units`, `query_cache`) while preserving raw `.wav` audio for pronunciation coaching.
   - Outbound: Watch display text capped at `MAX_WATCH_REPLY_CHARS` (default `500`), TTS input capped at `MAX_TTS_CHARS` (default `260`) → single-voice or bilingual `speechSegments` stitched with 220ms inter-segment pause via FFmpeg → 44.1 kHz mono CBR MP3 at `TTS_BITRATE` (default `48k`, `-write_xing 0`, 200ms silent tail pad) returned as `audioBase64` (<= 96 KB inline BLE cap) + served at `/api/audio/:id`.
 - **Built-in Tools (`backend/src/tools/`):**
   - **Calendar:** `calendar_list_events`, `calendar_create_event`, `calendar_update_event`, `calendar_delete_event`
@@ -53,12 +53,12 @@ Designed for 480×480 circular AMOLED (`watch-app/utils/theme.js`):
   - Hard-coded `allowAlwaysApprove: false` safeguard for destructive/irreversible actions (`gmail_send_email`, `calendar_delete_event`, and untrusted MCP tools).
   - Fail-closed exact-token voice confirmation classifier (`parseVoiceHitlIntent` / `handleVoiceHitlResponse`).
 - **API Endpoints:**
-  - `GET /health` — Health, OAuth status, tool count, MCP server status, and cache stats
+  - `GET /health` — Health, OAuth status, `ttsProvider`, `sttProvider`, tool count, MCP server status, and cache stats
   - `GET /auth/google`, `GET /auth/google/callback` — Google OAuth 2.0 flow (clears cache on re-auth)
-  - `POST /api/voice-turn`, `POST /api/text-turn` — Accepts audio (multipart or Base64 JSON) or text, runs Gemini + HITL + cache, returns `{ traceId, sessionId, status, replyText, cached, audioBase64, audioUrl, pendingAction }`
+  - `POST /api/voice-turn`, `POST /api/text-turn` — Accepts audio (multipart or Base64 JSON) or text, runs optional STT fast-path + Gemini + HITL + cache, returns `{ traceId, sessionId, status, replyText, speechSegments, cached, audioBase64, audioUrl, pendingAction }`
   - `POST /api/hitl/resolve`, `GET/DELETE /api/hitl/rules` — Resolves pending actions and manages Always-Approve rules
   - `GET /api/audio/:id` — Streams generated TTS MP3
-  - `GET /api/usage/summary`, `GET /api/usage/traces`, `GET /dashboard` — Real-time observability dashboard with token/cost/cache-hit breakdown and daily/monthly USD budget hard-stops.
+  - `GET /api/usage/summary`, `GET /api/usage/traces`, `GET /dashboard` — Real-time observability dashboard grouping traces by `trace_id` event-thread (collapsible per-turn step flow & totals), universal inline audio playback for both `free_tts` and `gemini_tts`, and daily/monthly USD budget hard-stops.
 
 ## 5. Security & Governance
 - Bearer token authentication (`APP_AUTH_TOKEN`) on all `/api/*` endpoints.
