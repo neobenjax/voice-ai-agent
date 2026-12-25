@@ -1,34 +1,30 @@
-# Live Handoff — MVP Phase 1 (`v1.4.0` / 2026-12-24)
+# Live Handoff — Smart Translate & Multilingual TTS (`v1.5.0` / 2026-12-25)
 
 ## Current State
-- **Branch:** `feat/phase1-mcp-workspace-cache-evals` → merged into `main` via **PR #5** (`b45fd99`)
-- **Status:** **MVP Phase 1 is complete and merged to `main`.** Ready for field testing on Android Termux + Amazfit Balance before starting **MVP Phase 2 (`@google/adk` TypeScript orchestration migration)**.
-- **Verification:** `backend` `npm run build` (0 errors), `npm test` (**26/26 passing** across `core.test.ts` + `evals.test.ts` including in-memory MCP server & 5 independent cross-model adversarial tests), `dist/index.js` boot verified with zero native runtime addons.
+- **Branch:** `feat/smart-translate-multilingual-tts` (PR open against `main`)
+- **Status:** **MVP Phase 1 + Smart Translation & Cost-First Multilingual TTS complete.** Ready for merge and field testing on Android Termux + Amazfit Balance before starting **MVP Phase 2 (`@google/adk` TypeScript orchestration migration)**.
+- **Verification:** `backend` `npm run build` (0 errors), `npm test` (**34/34 passing** across `core.test.ts`, `evals.test.ts`, and `smartTranslate.test.ts`), zero native runtime addons (`msedge-tts` is pure JS/TS).
 
-## What Was Delivered in MVP Phase 1
-- **Standardized MCP Connectivity (`@modelcontextprotocol/sdk`):** `McpToolManager` (`streamable-http`, `sse`, opt-in `stdio` with Termux `MCP_MAX_STDIO_SERVERS` cap, secret-stripped env allowlist, non-fatal startup, 20s request timeout, default-safe HITL) + `UnifiedToolRouter` + `backend/mcp.servers.example.json`.
-- **All 11 Voice Use Cases Covered:**
-  - Calendar query, create, **update**, delete
-  - Gmail **inbox summary**, search, **full message read**, draft, send
-  - Drive search, **create folder/file**, **update/rename/move**
-  - Docs create/read/append, Sheets **create**/read/**update**/append, **Google Slides create/read/add slide** (+ `presentations` OAuth scope)
-  - **Drive-Backed Central Hub Tracker** (`AI Assistant/AI Assistant Tracker` Sheet with `Reminders`, `Todos`, `Tracking` tabs; server-side filtered compact reads)
-  - **Budget-Conscious Web Search** (`WebSearchService` via Gemini Google Search grounding, `maxOutputTokens: 220`, `thinkingBudget: 0`)
-- **Budget Economics, Caching & Deterministic Math:**
-  - `convert_units` deterministic local math engine (`backend/src/tools/unitConverter.ts`) + \$0.00 fast-path for direct conversion queries (never calls `web_search`).
-  - Persistent SQLite `response_cache` (session-scoped query cache + tool read cache + automatic namespace invalidation on writes + `cache_hit` tracking).
-  - Watch screen & audio caps (`MAX_WATCH_REPLY_CHARS=500`, `MAX_TTS_CHARS=260`, `TTS_BITRATE=48k`) + budget hard-stop enforced on every agent step and TTS synthesis.
-- **Independent Cross-Model Audit Hardening:** Fail-closed exact-token Voice HITL parsing (`parseVoiceHitlIntent`), pre-batch HITL checks for parallel calls, IANA `USER_TIMEZONE` offset calculation, Gmail CRLF header sanitization, Sheets `RAW` input (no formula injection), and 15s FFmpeg timeouts.
+## What Is Built & Verified
+- **Cost-First Multilingual TTS (`backend/src/audio/edgeTts.ts`, `audioPipeline.ts`):**
+  - Primary `$0.00` pure-JS `msedge-tts` neural voices (`TTS_PROVIDER=auto`, tracked as `free_tts` at `$0.00`) supporting `fr-CA` (Quebec French default), `fr-FR`, `es-MX` (Mexican Spanish default), `es-ES`, `en-CA` (Canadian English default), `en-US`, `zh-CN`, `ja-JP`, and `ar-SA`.
+  - Single-pass FFmpeg bilingual segment stitching (220ms pause between languages) producing the exact Amazfit Balance-safe `44.1 kHz mono 48k CBR MP3, -write_xing 0, 200ms tail` format (`<= 96 KB` inline BLE) — zero watch-app changes required.
+  - Automatic fallback to budget-gated `gemini-3.8-flash-lite-tts` only on error (no other paid providers).
+- **3-Tier Smart Translation & Language Coach (`backend/src/tools/smartTranslate.ts`):**
+  - Auto-approved `smart_translate` tool (`translate | meaning | grammar_check | pronunciation`) with `fr-CA`, `es-MX`, and `en-CA` defaults:
+    1. **Tier 1 (Local, `$0.00`):** 30-day SQLite `response_cache` + curated offline phrasebook, Canadian/Quebecois/Mexican slang dictionary, and common false-friend grammar checks.
+    2. **Tier 2 (Free 3rd-Party, `$0.00`):** Keyless MyMemory public HTTP API for unseen literal translations (cached in SQLite after first lookup).
+    3. **Tier 3 (Budget-Gated Gemini):** Lean `gemini-3.5-flash-lite` JSON query (`thinkingBudget: 0`, `maxOutputTokens: 180`, no tool schemas) for unseen slang, regional nuance, or grammar checks.
+  - Text fast-path (`tryParseDirectTranslationQuery`) bypasses the main LLM completely; voice turns calling `smart_translate` short-circuit Turn 2 (1 LLM call instead of 2); spoken pronunciation coaching uses the direct multimodal `.wav` audio turn.
+- **Full MVP Phase 1 Foundation:** MCP connectivity (`@modelcontextprotocol/sdk`), all 11 Google Workspace/Slides/Drive Tracker/Web Search/Unit Converter voice use cases, SQLite caching, fail-closed exact-token Voice HITL, and `/dashboard` budget telemetry.
 
 ## Before Field Testing on Android Termux + Watch
-1. Pull latest `main` on Termux (`AI-Update` shortcut or `bash scripts/termux/update-assistant.sh`).
-2. In **Google Cloud Console → APIs & Services → Library**, enable **Google Slides API** (if not already enabled).
-3. Re-authorize once via `bash scripts/termux/open-dashboard.sh --auth` (or `http://localhost:8080/auth/google`) so the new `presentations` scope is granted.
-4. Optionally tune new env vars in `backend/.env` (see `backend/.env.example`: `MAX_WATCH_REPLY_CHARS`, `MAX_TTS_CHARS`, `CACHE_*`, `MCP_CONFIG_PATH`).
+1. Pull latest changes on Termux (`AI-Update` shortcut or `bash scripts/termux/update-assistant.sh`) — automatically installs `msedge-tts` with `--omit=optional`, ensures system `ffmpeg`, appends new default env keys (`TTS_PROVIDER=auto`, `TRANSLATE_DEFAULT_FRENCH=fr-CA`, `TRANSLATE_DEFAULT_SPANISH=es-MX`, `TRANSLATE_DEFAULT_ENGLISH=en-CA`) non-destructively to `backend/.env`, rebuilds, and restarts the server.
+2. In **Google Cloud Console → APIs & Services → Library**, ensure **Google Slides API** is enabled and re-authorize once via `bash scripts/termux/open-dashboard.sh --auth` if not already done.
 
 ## Next Milestone — MVP Phase 2 (`@google/adk` Migration)
 After Termux + Amazfit Balance field testing passes:
 1. Migrate orchestration internals in `backend/src/agent/` from the custom loop to **Google ADK for TypeScript (`@google/adk` core only — never `@google/adk-devtools` on Termux)**.
 2. Implement `SqliteSessionService` on top of existing `node:sqlite` `AppStore`.
 3. Map `UsageTracker` to `beforeModelCallback` / `afterModelCallback` and `HitlEngine` to `beforeToolCallback`.
-4. Add optional `AGENT_TOPOLOGY=single|multi` specialist routing and enforce 100% parity on the Phase 1 deterministic + cross-model eval suites.
+4. Add optional `AGENT_TOPOLOGY=single|multi` specialist routing and enforce 100% parity on all 34 deterministic + cross-model eval tests.

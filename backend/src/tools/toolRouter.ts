@@ -5,6 +5,7 @@ import { Logger } from '../observability/logger';
 import { UsageTracker } from '../observability/usageTracker';
 import { TOOL_SPEC_MAP, TOOL_SPECS, ToolSpec } from './registry';
 import { convertUnits } from './unitConverter';
+import { SmartTranslateService } from './smartTranslate';
 import { WebSearchService } from './webSearch';
 import { McpToolManager } from './mcpManager';
 
@@ -35,7 +36,7 @@ function stableJson(value: unknown): string {
 
 /**
  * Unified tool router combining:
- * 1. Deterministic local tools (convert_units)
+ * 1. Deterministic local tools (convert_units, smart_translate 3-tier cascade)
  * 2. Budget-conscious WebSearchService (web_search)
  * 3. In-process Google Workspace, Slides, and Drive-backed Tracker tools
  * 4. Dynamically discovered MCP tools via McpToolManager
@@ -50,7 +51,8 @@ export class UnifiedToolRouter implements ToolExecutor, ToolRegistryProvider {
     private logger: Logger,
     private workspaceExecutor: ToolExecutor,
     private webSearch?: WebSearchService,
-    private mcpManager?: McpToolManager
+    private mcpManager?: McpToolManager,
+    private smartTranslate?: SmartTranslateService
   ) {}
 
   getToolSpec(toolName: string): ToolSpec | undefined {
@@ -109,6 +111,41 @@ export class UnifiedToolRouter implements ToolExecutor, ToolRegistryProvider {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         result = { error: msg };
+      }
+    } else if (toolName === 'smart_translate') {
+      if (!this.smartTranslate) {
+        result = { error: 'Smart translation service is not configured.' };
+      } else {
+        try {
+          const res = await this.smartTranslate.handle(
+            {
+              text: String(args.text || ''),
+              targetLang: typeof args.targetLang === 'string' ? args.targetLang : undefined,
+              sourceLang: typeof args.sourceLang === 'string' ? args.sourceLang : undefined,
+              responseLang: typeof args.responseLang === 'string' ? args.responseLang : undefined,
+              mode:
+                args.mode === 'translate' ||
+                args.mode === 'meaning' ||
+                args.mode === 'grammar_check' ||
+                args.mode === 'pronunciation'
+                  ? args.mode
+                  : undefined,
+              intendedMeaning: typeof args.intendedMeaning === 'string' ? args.intendedMeaning : undefined,
+              regionOrContext: typeof args.regionOrContext === 'string' ? args.regionOrContext : undefined,
+              register:
+                args.register === 'casual' ||
+                args.register === 'polite' ||
+                args.register === 'formal' ||
+                args.register === 'slang'
+                  ? args.register
+                  : undefined,
+            },
+            ctx
+          );
+          result = { ...res };
+        } catch (err) {
+          result = { error: err instanceof Error ? err.message : String(err) };
+        }
       }
     } else if (toolName === 'web_search') {
       if (!this.webSearch) {

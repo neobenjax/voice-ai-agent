@@ -154,12 +154,14 @@ export class UsageTracker {
     latencyMs: number;
     status: 'ok' | 'error';
     detail?: string;
+    eventType?: 'gemini_tts' | 'free_tts';
   }): number {
-    const cost = this.calculateTtsCostUsd(params.charCount);
+    const eventType = params.eventType ?? 'gemini_tts';
+    const cost = eventType === 'free_tts' ? 0 : this.calculateTtsCostUsd(params.charCount);
     this.store.recordUsageEvent({
       trace_id: params.traceId,
       session_id: params.sessionId,
-      event_type: 'gemini_tts',
+      event_type: eventType,
       model_or_tool: params.model,
       prompt_tokens: 0,
       output_tokens: 0,

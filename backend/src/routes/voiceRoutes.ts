@@ -78,7 +78,12 @@ export function createVoiceRoutes(
       let audioId: string | null = null;
       let audioBase64: string | null = null;
       if (ttsEnabled && result.replyText && result.status !== 'error' && result.status !== 'budget_blocked') {
-        const tts = await audioPipeline.synthesizeSpeechMp3(result.replyText, traceId, result.sessionId);
+        const tts = await audioPipeline.synthesizeSpeechMp3(
+          result.replyText,
+          traceId,
+          result.sessionId,
+          result.speechSegments
+        );
         if (tts) {
           audioId = tts.audioId;
           audioUrl = `${config.publicBaseUrl}/api/audio/${tts.audioId}`;
@@ -120,7 +125,12 @@ export function createVoiceRoutes(
       let audioId: string | null = null;
       let audioBase64: string | null = null;
       if (ttsEnabled && result.replyText && result.status !== 'error' && result.status !== 'budget_blocked') {
-        const tts = await audioPipeline.synthesizeSpeechMp3(result.replyText, traceId, result.sessionId);
+        const tts = await audioPipeline.synthesizeSpeechMp3(
+          result.replyText,
+          traceId,
+          result.sessionId,
+          result.speechSegments
+        );
         if (tts) {
           audioId = tts.audioId;
           audioUrl = `${config.publicBaseUrl}/api/audio/${tts.audioId}`;

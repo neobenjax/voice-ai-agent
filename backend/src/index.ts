@@ -9,6 +9,7 @@ import { UsageTracker } from './observability/usageTracker';
 import { GoogleOAuthManager } from './auth/googleOAuth';
 import { AudioPipeline } from './audio/audioPipeline';
 import { GoogleWorkspaceExecutor } from './tools/googleWorkspace';
+import { SmartTranslateService } from './tools/smartTranslate';
 import { WebSearchService } from './tools/webSearch';
 import { McpToolManager } from './tools/mcpManager';
 import { UnifiedToolRouter } from './tools/toolRouter';
@@ -27,6 +28,7 @@ export function createServer() {
   const oauth = new GoogleOAuthManager(config, store, logger);
   const audioPipeline = new AudioPipeline(config, logger, usageTracker);
   const workspaceExecutor = new GoogleWorkspaceExecutor(oauth, usageTracker, logger, config, store);
+  const smartTranslate = new SmartTranslateService(config, store, usageTracker, logger);
   const webSearch = new WebSearchService(config, usageTracker, logger);
   const mcpManager = new McpToolManager(config, usageTracker, logger);
   const toolRouter = new UnifiedToolRouter(
@@ -36,7 +38,8 @@ export function createServer() {
     logger,
     workspaceExecutor,
     webSearch,
-    mcpManager
+    mcpManager,
+    smartTranslate
   );
   const hitl = new HitlEngine(store, logger, toolRouter);
   const agent = new GeminiAgentHarness(
@@ -46,7 +49,9 @@ export function createServer() {
     toolRouter,
     usageTracker,
     logger,
-    toolRouter
+    toolRouter,
+    undefined,
+    smartTranslate
   );
 
   const app = express();
@@ -91,6 +96,7 @@ export function createServer() {
       status: 'ok',
       platform: process.platform,
       model: config.geminiModel,
+      ttsProvider: config.ttsProvider,
       ttsModel: config.geminiTtsModel,
       googleAuthorized: oauth.isAuthorized(),
       toolCount: toolRouter.getAllDeclarations().length,
