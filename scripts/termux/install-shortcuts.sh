@@ -49,7 +49,7 @@ EOF
 
 cat > "$SHORTCUTS_DIR/AI-Update" <<EOF
 #!/data/data/com.termux/files/usr/bin/bash
-bash "$SCRIPT_DIR/update-assistant.sh"
+bash "$SCRIPT_DIR/update-assistant.sh" --restart
 echo ""
 read -r -p "Press Enter to close..." _
 EOF

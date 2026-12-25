@@ -8,6 +8,7 @@ import { AppStore } from './db/store';
 import { UsageTracker } from './observability/usageTracker';
 import { GoogleOAuthManager } from './auth/googleOAuth';
 import { AudioPipeline } from './audio/audioPipeline';
+import { SttService } from './audio/sttProvider';
 import { GoogleWorkspaceExecutor } from './tools/googleWorkspace';
 import { SmartTranslateService } from './tools/smartTranslate';
 import { WebSearchService } from './tools/webSearch';
@@ -27,6 +28,7 @@ export function createServer() {
   const usageTracker = new UsageTracker(store, config, logger);
   const oauth = new GoogleOAuthManager(config, store, logger);
   const audioPipeline = new AudioPipeline(config, logger, usageTracker);
+  const sttService = new SttService(config, usageTracker, logger);
   const workspaceExecutor = new GoogleWorkspaceExecutor(oauth, usageTracker, logger, config, store);
   const smartTranslate = new SmartTranslateService(config, store, usageTracker, logger);
   const webSearch = new WebSearchService(config, usageTracker, logger);
@@ -98,6 +100,7 @@ export function createServer() {
       model: config.geminiModel,
       ttsProvider: config.ttsProvider,
       ttsModel: config.geminiTtsModel,
+      sttProvider: sttService.getActiveMode(),
       googleAuthorized: oauth.isAuthorized(),
       toolCount: toolRouter.getAllDeclarations().length,
       mcpServers: mcpManager.getStatus(),
@@ -106,7 +109,7 @@ export function createServer() {
   });
 
   app.use('/auth', createAuthRoutes(oauth, logger));
-  app.use('/api', requireAuth, createVoiceRoutes(config, audioPipeline, agent, logger));
+  app.use('/api', requireAuth, createVoiceRoutes(config, audioPipeline, agent, logger, sttService));
   app.use('/api/hitl', requireAuth, createHitlRoutes(config, store, audioPipeline, agent, logger));
   app.use('/api/usage', requireAuth, createUsageRoutes(usageTracker, store));
   app.use('/dashboard', requireAuth, createDashboardRoute(usageTracker, store));

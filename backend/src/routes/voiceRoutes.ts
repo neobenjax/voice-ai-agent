@@ -2,6 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import { AppConfig } from '../config';
 import { AudioPipeline } from '../audio/audioPipeline';
+import { isPronunciationQuery, SttService } from '../audio/sttProvider';
 import { GeminiAgentHarness } from '../agent/geminiAgent';
 import { Logger } from '../observability/logger';
 
@@ -14,7 +15,8 @@ export function createVoiceRoutes(
   config: AppConfig,
   audioPipeline: AudioPipeline,
   agent: GeminiAgentHarness,
-  logger: Logger
+  logger: Logger,
+  sttService?: SttService
 ): Router {
   const router = Router();
 
@@ -59,20 +61,48 @@ export function createVoiceRoutes(
       });
 
       const converted = await audioPipeline.convertToWavForGemini(rawBuffer, originalName, traceId);
-      const result = pendingActionId
-        ? await agent.handleVoiceHitlResponse({
+
+      let result;
+      if (pendingActionId) {
+        result = await agent.handleVoiceHitlResponse({
+          traceId,
+          sessionId,
+          actionId: pendingActionId,
+          audioBuffer: converted.buffer,
+          audioMimeType: converted.mimeType,
+        });
+      } else {
+        // Optional cost-first STT step (local whisper-cli $0 -> schema-free lean Gemini STT ~150 tokens)
+        // so watch voice turns hit $0.00 fast-paths (convert_units, smart_translate, query_cache).
+        // Pronunciation coaching queries bypass text-only mode and send raw WAV audio to Gemini.
+        const stt = sttService
+          ? await sttService.transcribe(converted.buffer, converted.mimeType, {
+              traceId,
+              sessionId: sessionId || 'pending',
+            })
+          : null;
+
+        if (stt?.text && !isPronunciationQuery(stt.text)) {
+          logger.info('Voice turn transcribed via STT fast-path', {
+            trace_id: traceId,
+            provider: stt.provider,
+            transcript_len: stt.text.length,
+          });
+          result = await agent.runTurn({
             traceId,
             sessionId,
-            actionId: pendingActionId,
-            audioBuffer: converted.buffer,
-            audioMimeType: converted.mimeType,
-          })
-        : await agent.runTurn({
+            userText: stt.text,
+          });
+        } else {
+          result = await agent.runTurn({
             traceId,
             sessionId,
+            userText: stt?.text,
             audioBuffer: converted.buffer,
             audioMimeType: converted.mimeType,
           });
+        }
+      }
 
       let audioUrl: string | null = null;
       let audioId: string | null = null;

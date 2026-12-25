@@ -62,7 +62,7 @@ export interface UsageEventRecord {
   id?: number;
   trace_id: string;
   session_id: string;
-  event_type: 'gemini_chat' | 'gemini_tts' | 'free_tts' | 'google_tool' | 'mcp_tool' | 'cache_hit' | 'budget_blocked';
+  event_type: 'gemini_chat' | 'gemini_tts' | 'free_tts' | 'free_stt' | 'google_tool' | 'mcp_tool' | 'cache_hit' | 'budget_blocked';
   model_or_tool: string;
   prompt_tokens: number;
   output_tokens: number;

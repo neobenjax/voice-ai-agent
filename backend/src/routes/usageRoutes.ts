@@ -143,6 +143,17 @@ export function createDashboardRoute(usageTracker: UsageTracker, store: AppStore
     .badge.ok { background: #064e3b; color: #6ee7b7; }
     .badge.error { background: #7f1d1d; color: #fca5a5; }
     .badge.blocked { background: #78350f; color: #fcd34d; }
+    .badge.steps { background: #1e3a5f; color: #7dd3fc; margin-left: 6px; }
+    tr.thread-header { background: #132036; cursor: pointer; border-top: 2px solid #334155; }
+    tr.thread-header:hover { background: #1a2c4a; }
+    tr.thread-header td:first-child { border-left: 3px solid #38bdf8; }
+    tr.thread-step { background: #1a2436; }
+    tr.thread-step td:first-child { padding-left: 26px; border-left: 3px solid #334155; color: #94a3b8; }
+    tr.thread-step.hidden { display: none; }
+    .thread-toggle { display: inline-block; width: 14px; color: #38bdf8; font-weight: 700; margin-right: 4px; }
+    .step-arrow { color: #64748b; margin-right: 6px; }
+    .cost-free { color: #6ee7b7; font-weight: 600; }
+    .pipeline-flow { font-size: 0.78rem; color: #cbd5e1; }
     a { color: #38bdf8; }
   </style>
 </head>
@@ -381,34 +392,119 @@ export function createDashboardRoute(usageTracker: UsageTracker, store: AppStore
         }
       }
 
-      function renderTraceRow(t) {
+      function renderAudioPlayer(audioId) {
+        if (!audioId) return '-';
         const tokenSuffix = authToken ? '?token=' + encodeURIComponent(authToken) : '';
-        const audioCell =
-          t.event_type === 'gemini_tts' && t.status === 'ok' && t.detail
-            ? '<audio controls preload="none" style="height:28px;width:190px" src="/api/audio/' +
-              escapeHtml(t.detail) +
-              tokenSuffix +
-              '"></audio>'
-            : '-';
+        return (
+          '<audio controls preload="none" style="height:28px;width:190px" src="/api/audio/' +
+          escapeHtml(audioId) +
+          tokenSuffix +
+          '"></audio>'
+        );
+      }
+
+      function isPlayableTts(t) {
+        return (t.event_type === 'gemini_tts' || t.event_type === 'free_tts') && t.status === 'ok' && Boolean(t.detail);
+      }
+
+      function renderStepRow(t, threadKey) {
+        const audioCell = isPlayableTts(t) ? renderAudioPlayer(t.detail) : '-';
         const localTs = formatLocalTime(t.created_at || '');
         const thinkingText = t.thinking_tokens ? ' (+' + t.thinking_tokens + 't)' : '';
-        const costText = typeof t.estimated_cost_usd === 'number' ? t.estimated_cost_usd.toFixed(6) : '0.000000';
+        const costNum = typeof t.estimated_cost_usd === 'number' ? t.estimated_cost_usd : 0;
+        const costClass = costNum === 0 ? ' class="cost-free"' : '';
 
         return (
-          '<tr>' +
-          '<td title="' + escapeHtml(t.created_at || '') + '"><code>' + escapeHtml(localTs) + '</code></td>' +
+          '<tr class="thread-step" data-thread="' + escapeHtml(threadKey) + '">' +
+          '<td title="' + escapeHtml(t.created_at || '') + '"><span class="step-arrow">↳</span><code>' + escapeHtml(localTs) + '</code></td>' +
           '<td><code>' + escapeHtml(String(t.trace_id || '').slice(0, 8)) + '</code></td>' +
           '<td>' + escapeHtml(t.event_type) + '</td>' +
           '<td><code>' + escapeHtml(t.model_or_tool) + '</code></td>' +
           '<td>' + escapeHtml(t.prompt_tokens) + ' / ' + escapeHtml(t.output_tokens) + escapeHtml(thinkingText) + '</td>' +
           '<td>' + escapeHtml(t.tts_chars) + '</td>' +
           '<td>' + escapeHtml(t.latency_ms) + ' ms</td>' +
-          '<td>$' + escapeHtml(costText) + '</td>' +
+          '<td' + costClass + '>$' + escapeHtml(costNum.toFixed(6)) + '</td>' +
           '<td><span class="badge ' + escapeHtml(t.status) + '">' + escapeHtml(t.status) + '</span></td>' +
           '<td>' + audioCell + '</td>' +
           '</tr>'
         );
       }
+
+      function groupTracesByThread(traces) {
+        const map = new Map();
+        for (const t of traces) {
+          const key = t.trace_id || ('single_' + (t.id ?? Math.random()));
+          if (!map.has(key)) {
+            map.set(key, []);
+          }
+          map.get(key).push(t);
+        }
+        // Order threads newest-first; within each thread order steps chronologically (earliest -> latest)
+        const groups = [];
+        for (const [traceId, items] of map.entries()) {
+          const steps = items.slice().sort((a, b) => {
+            const ta = Date.parse(a.created_at || '') || 0;
+            const tb = Date.parse(b.created_at || '') || 0;
+            if (ta !== tb) return ta - tb;
+            return (a.id || 0) - (b.id || 0);
+          });
+          groups.push({ traceId, steps });
+        }
+        return groups;
+      }
+
+      function renderThreadGroup(group, idx) {
+        const threadKey = 't_' + idx;
+        const steps = group.steps;
+        const first = steps[0];
+        const totalPrompt = steps.reduce((s, r) => s + (Number(r.prompt_tokens) || 0), 0);
+        const totalOut = steps.reduce((s, r) => s + (Number(r.output_tokens) || 0), 0);
+        const totalThink = steps.reduce((s, r) => s + (Number(r.thinking_tokens) || 0), 0);
+        const totalTtsChars = steps.reduce((s, r) => s + (Number(r.tts_chars) || 0), 0);
+        const totalLatency = steps.reduce((s, r) => s + (Number(r.latency_ms) || 0), 0);
+        const totalCost = steps.reduce((s, r) => s + (Number(r.estimated_cost_usd) || 0), 0);
+        const hasBlocked = steps.some((r) => r.status === 'blocked');
+        const hasError = steps.some((r) => r.status === 'error');
+        const threadStatus = hasBlocked ? 'blocked' : hasError ? 'error' : 'ok';
+        const ttsStep = steps.slice().reverse().find(isPlayableTts);
+        const audioCell = ttsStep ? renderAudioPlayer(ttsStep.detail) : '-';
+        const flow = steps.map((r) => r.event_type).join(' → ');
+        const thinkingText = totalThink ? ' (+' + totalThink + 't)' : '';
+        const costClass = totalCost === 0 ? ' class="cost-free"' : '';
+        const localTs = formatLocalTime(first?.created_at || '');
+
+        const headerRow =
+          '<tr class="thread-header" data-toggle-thread="' + escapeHtml(threadKey) + '">' +
+          '<td title="' + escapeHtml(first?.created_at || '') + '"><span class="thread-toggle">▾</span><code>' + escapeHtml(localTs) + '</code></td>' +
+          '<td><code>' + escapeHtml(String(group.traceId || '').slice(0, 8)) + '</code></td>' +
+          '<td><strong>Turn</strong><span class="badge steps">' + steps.length + (steps.length === 1 ? ' step' : ' steps') + '</span></td>' +
+          '<td class="pipeline-flow">' + escapeHtml(flow) + '</td>' +
+          '<td><strong>' + escapeHtml(totalPrompt) + ' / ' + escapeHtml(totalOut) + escapeHtml(thinkingText) + '</strong></td>' +
+          '<td>' + escapeHtml(totalTtsChars) + '</td>' +
+          '<td><strong>' + escapeHtml(totalLatency) + ' ms</strong></td>' +
+          '<td' + costClass + '><strong>$' + escapeHtml(totalCost.toFixed(6)) + '</strong></td>' +
+          '<td><span class="badge ' + escapeHtml(threadStatus) + '">' + escapeHtml(threadStatus) + '</span></td>' +
+          '<td onclick="event.stopPropagation()">' + audioCell + '</td>' +
+          '</tr>';
+
+        return headerRow + steps.map((s) => renderStepRow(s, threadKey)).join('');
+      }
+
+      tracesTbody.addEventListener('click', (event) => {
+        if (event.target.closest('audio')) return;
+        const header = event.target.closest('tr.thread-header');
+        if (!header) return;
+        const threadKey = header.getAttribute('data-toggle-thread');
+        if (!threadKey) return;
+        const rows = tracesTbody.querySelectorAll('tr.thread-step[data-thread="' + threadKey + '"]');
+        let collapsed = false;
+        rows.forEach((row) => {
+          row.classList.toggle('hidden');
+          collapsed = row.classList.contains('hidden');
+        });
+        const icon = header.querySelector('.thread-toggle');
+        if (icon) icon.textContent = collapsed ? '▸' : '▾';
+      });
 
       async function loadTraces() {
         syncDateVisibility();
@@ -452,20 +548,25 @@ export function createDashboardRoute(usageTracker: UsageTracker, store: AppStore
           }
           const data = await res.json();
           const traces = Array.isArray(data.traces) ? data.traces : [];
+          const groups = groupTracesByThread(traces);
           tracesCount.textContent =
             'Showing ' +
+            groups.length +
+            ' turn' +
+            (groups.length === 1 ? '' : 's') +
+            ' (' +
             traces.length +
             ' event' +
             (traces.length === 1 ? '' : 's') +
-            ' · ' +
+            ') · ' +
             dayLabel +
             ' (Local time)';
 
-          if (traces.length === 0) {
+          if (groups.length === 0) {
             tracesTbody.innerHTML =
               '<tr><td colspan="10">No events found for the selected filter.</td></tr>';
           } else {
-            tracesTbody.innerHTML = traces.map(renderTraceRow).join('');
+            tracesTbody.innerHTML = groups.map(renderThreadGroup).join('');
           }
         } catch (err) {
           tracesCount.textContent = 'Failed to load traces';

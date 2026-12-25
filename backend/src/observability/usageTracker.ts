@@ -177,6 +177,33 @@ export class UsageTracker {
     return cost;
   }
 
+  recordFreeSttCall(params: {
+    traceId: string;
+    sessionId: string;
+    model: string;
+    audioBytesIn: number;
+    latencyMs: number;
+    status: 'ok' | 'error';
+    detail?: string;
+  }): void {
+    this.store.recordUsageEvent({
+      trace_id: params.traceId,
+      session_id: params.sessionId,
+      event_type: 'free_stt',
+      model_or_tool: params.model,
+      prompt_tokens: 0,
+      output_tokens: 0,
+      thinking_tokens: 0,
+      tts_chars: 0,
+      audio_bytes_in: params.audioBytesIn,
+      audio_bytes_out: 0,
+      latency_ms: params.latencyMs,
+      estimated_cost_usd: 0,
+      status: params.status,
+      detail: params.detail ?? null,
+    });
+  }
+
   recordToolCall(params: {
     traceId: string;
     sessionId: string;
